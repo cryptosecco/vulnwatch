@@ -1,0 +1,100 @@
+import unittest
+
+from tests.host_helpers import FakeHost
+from vulnwatch.host.baseline import diff, from_dict, to_base
+from vulnwatch.host.model import CheckResult, HostEntry
+from vulnwatch.store import Store
+
+
+def e(key, kind="hook", fp="1", sev="info", path="/h/a", check="agents"):
+    return HostEntry(check, kind, key, sev, key, path, fp)
+
+
+def res(*entries, check="agents", **kw):
+    return CheckResult(check, list(entries), **kw)
+
+
+class DiffTest(unittest.TestCase):
+    def base(self, *entries):
+        return to_base(entries, {}, "2026-11-02")
+
+    def statuses(self, d):
+        return {x.key: d.status[x.id] for x in d.entries}
+
+    def test_first_day_everything_is_new(self):
+        d = diff([res(e("a"), e("b"))], None, [])
+        self.assertEqual(self.statuses(d), {"a": "new", "b": "new"})
+        self.assertEqual(d.gone, [])
+
+    def test_only_differences(self):
+        d = diff([res(e("a"), e("b", fp="2"), e("c"))], "2026-11-02", self.base(e("a"), e("b"), e("x")))
+        self.assertEqual(self.statuses(d), {"a": "same", "b": "changed", "c": "new"})
+        self.assertEqual([x.key for x in d.gone], ["x"])
+
+    def test_worse_severity_is_a_change(self):
+        d = diff([res(e("a", sev="high"))], "d", self.base(e("a", sev="low")))
+        self.assertEqual(self.statuses(d), {"a": "changed"})
+        self.assertEqual(self.statuses(diff([res(e("a", sev="low"))], "d", self.base(e("a", sev="high")))), {"a": "same"})
+
+    def test_ids_are_stable_and_distinct(self):
+        self.assertEqual(e("a").id, e("a", fp="9", sev="high").id)
+        self.assertNotEqual(e("a").id, e("a", kind="mcp").id)
+
+    def test_blind_kind_is_neither_gone_nor_forgotten(self):
+        r = res()
+        r.blind_kinds.add("hook")
+        d = diff([r], "d", self.base(e("a"), e("m", kind="mcp")))
+        self.assertEqual([x.key for x in d.gone], ["m"])
+        self.assertEqual([x["key"] for x in to_base(d.entries, d.kept, "2026-11-03")], ["a"])
+
+    def test_unseen_folder_protects_what_is_under_it(self):
+        r = res()
+        r.unseen.append(("hook", "/h/locked", "denied"))
+        d = diff([r], "d", self.base(e("a", path="/h/locked/x"), e("b", path="/h/open/x")))
+        self.assertEqual([x.key for x in d.gone], ["b"])
+
+    def test_failed_check_keeps_its_entries(self):
+        d = diff([res(error="boom")], "d", self.base(e("a"), e("p", check="shell")))
+        self.assertEqual([x.key for x in d.gone], ["p"])
+
+    def test_weekly_kinds_survive_the_week(self):
+        base = self.base(e("x", kind="executable", check="deep"))
+        self.assertEqual(diff([], "d", base).gone, [])
+        self.assertEqual([x.key for x in diff([res(check="deep")], "d", base).gone], ["x"])
+
+    def test_duplicates_keep_the_worst(self):
+        d = diff([res(e("a", sev="low"), e("a", sev="high"))], None, [])
+        self.assertEqual([x.severity for x in d.entries], ["high"])
+
+    def test_round_trip_and_first_seen(self):
+        x = HostEntry("c", "k", "key", "low", "n", "/p", "fp", ("r",), (1, 2), (("a", "b"),))
+        doc = to_base([x], {}, "2026-11-02")[0]
+        self.assertEqual(from_dict(doc), x)
+        self.assertEqual(to_base([x], {x.id: doc}, "2026-11-09")[0]["first_seen"], "2026-11-02")
+
+    def test_damaged_base_is_ignored_entry_by_entry(self):
+        base = self.base(e("a")) + [5, {}, {"kind": 1}, None]
+        self.assertEqual(self.statuses(diff([res(e("a"))], "d", base)), {"a": "same"})
+
+
+class StoreBaseTest(unittest.TestCase):
+    def test_same_day_runs_compare_with_the_day_before(self):
+        h = FakeHost()
+        try:
+            s = h.store
+            self.assertEqual(s.host_base("2026-11-03"), (None, []))
+            s.save_host_base("2026-11-02", [{"id": "a"}])
+            s.save_host_base("2026-11-03", [{"id": "b"}])
+            s.save_host_base("2026-11-03", [{"id": "c"}])
+            self.assertEqual(s.host_base("2026-11-03"), ("2026-11-02", [{"id": "a"}]))
+            self.assertEqual(s.host_base("2026-11-04"), ("2026-11-03", [{"id": "c"}]))
+            for i in range(1, 29):
+                s.save_host_base("2026-12-%02d" % i, [])
+            self.assertEqual(s._db.execute("SELECT COUNT(*) FROM host_base").fetchone()[0], 14)
+            self.assertIsInstance(s, Store)
+        finally:
+            h.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

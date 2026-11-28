@@ -1,4 +1,4 @@
-"""Command line: run, apply, ignore, report, selfcheck. User-facing text goes through i18n.t()."""
+"""Command line: run, host, restore, apply, ignore, report, selfcheck. User-facing text goes through i18n.t()."""
 import argparse
 import dataclasses
 import getpass
@@ -16,6 +16,9 @@ from . import setup as setup_mod
 from .apply import apply_finding, can_apply, instructions
 from .brew_client import BrewClient, brew_env
 from .config import Config, ConfigError, load_config
+from .host import quarantine, texts
+from .host.context import HostContext
+from .host.runner import is_sunday, run_host, sync_lists
 from .i18n import language, set_language, t
 from .inventory import collect
 from .net import Fetcher, UrllibTransport
@@ -46,6 +49,12 @@ def _parser() -> argparse.ArgumentParser:
                                                                 "Controllo giornaliero delle vulnerabilità di questo Mac."))
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help=t("run the daily check now", "esegue il controllo giornaliero"))
+    h = sub.add_parser("host", help=t("check this Mac and the agents' environment now (reads and reports)",
+                                      "controlla ora questo Mac e l'ambiente degli agenti (legge e riferisce)"))
+    h.add_argument("--deep", action="store_true", help=t("also run Sunday's deep check", "fa anche il controllo profondo della domenica"))
+    rs = sub.add_parser("restore", help=t("put a quarantined item back; without an id, list them",
+                                          "rimette un elemento in quarantena; senza id, li elenca"))
+    rs.add_argument("id", nargs="?")
     a = sub.add_parser("apply", help=t("apply a report entry after a fresh audit",
                                        "applica una voce del report dopo un nuovo audit"))
     a.add_argument("id")
@@ -60,7 +69,7 @@ def _parser() -> argparse.ArgumentParser:
                                          "mostra installazione, pianificazione e ultimo run"))
     sub.add_parser("setup", help=t("detect this Mac and write config/config.json (use ./setup.sh)",
                                    "rileva questo Mac e scrive config/config.json (usa ./setup.sh)"))
-    for sp in (r, a, i, rp, st):
+    for sp in (r, h, rs, a, i, rp, st):
         sp.add_argument("--dev", action="store_true", help=t("use the development copy; no automatic applies",
                                                               "usa la copia di sviluppo; niente applicazioni automatiche"))
     return p
@@ -104,16 +113,78 @@ def _run(cfg: Config, dev: bool, problems: List[str], notify) -> int:
         notify(t("vulnwatch: startup error, see the logs", "vulnwatch: errore in avvio, vedi i log"))
         raise
     ctx = _ctx(cfg, dev, problems, tmp, store, run, fetcher, notify)
+    host_on = cfg.host.enabled and not problems
     try:
-        code, summary = run_daily(ctx)
-        print("Report: %s" % os.path.join(ctx.report_dir, summary.date + ".md"))
-        return code
-    except Exception:
-        notify(t("vulnwatch: unexpected error, see the logs", "vulnwatch: errore inatteso, vedi i log"))
-        raise
+        # I1: every public download first, the machine afterwards.
+        list_errors = sync_lists(fetcher, store, ctx.now, cfg, tmp) if host_on else []
+        try:
+            code, summary = run_daily(ctx)
+            print("Report: %s" % os.path.join(ctx.report_dir, summary.date + ".md"))
+            return code
+        except Exception:
+            notify(t("vulnwatch: unexpected error, see the logs", "vulnwatch: errore inatteso, vedi i log"))
+            raise
+        finally:
+            if host_on:
+                _host_scan(cfg, dev, run, store, ctx.now, is_sunday(ctx.now), list_errors, notify)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         _write_request_log(cfg, ctx.now, fetcher)
+        store.close()
+
+
+def _host_context(cfg: Config, run: Runner, store: Store, now: datetime) -> HostContext:
+    return HostContext(cfg=cfg, run=run, now=now, home=os.path.expanduser("~"), uid=os.getuid(), store=store,
+                       actions_log=os.path.join(cfg.log_dir, "actions.jsonl"), path_env=os.environ.get("PATH", ""))
+
+
+def _host_scan(cfg: Config, dev: bool, run: Runner, store: Store, now: datetime, deep: bool, list_errors: List[str], notify) -> int:
+    """The check of this Mac. It never raises: a failure here must not hide the outcome of the vulnerability run."""
+    try:
+        report_dir = os.path.join(cfg.state_dir, "reports")
+        code, summary = run_host(_host_context(cfg, run, store, now), report_dir, deep, dev, notify, tuple(list_errors))
+        print("Host report: %s" % os.path.join(report_dir, "host-%s.md" % summary.date))
+        return code
+    except Exception as e:  # noqa: BLE001
+        print(t("The check of this Mac failed: %s", "Il controllo di questo Mac è fallito: %s") % clean_text(type(e).__name__, 60))
+        notify(t("vulnwatch: the check of this Mac failed, see the logs", "vulnwatch: il controllo di questo Mac è fallito, vedi i log"))
+        return 3
+
+
+def _host(cfg: Config, dev: bool, deep: bool, notify) -> int:
+    run, store = Runner(), Store(os.path.join(cfg.state_dir, "state.db"))
+    now = datetime.now(timezone.utc)
+    fetcher = Fetcher(UrllibTransport(), cfg.allowed_hosts, min_interval=cfg.min_request_interval, host_intervals=cfg.host_intervals)
+    tmp = tempfile.mkdtemp(dir=cfg.state_dir)
+    try:
+        errors = sync_lists(fetcher, store, now, cfg, tmp)
+        return _host_scan(cfg, dev, run, store, now, deep or is_sunday(now), errors, notify)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        _write_request_log(cfg, now, fetcher)
+        store.close()
+
+
+def _restore(cfg: Config, eid: Optional[str]) -> int:
+    store = Store(os.path.join(cfg.state_dir, "state.db"))
+    try:
+        ctx = _host_context(cfg, Runner(), store, datetime.now(timezone.utc))
+        if eid is None:
+            items = [x for x in quarantine.listing(ctx) if x["status"] == "quarantined"]
+            for x in items:
+                print("%s  %s  %s" % (x["id"], clean_text(x["time"], 20), clean_text(x["path"], 400)))
+            if not items:
+                print(t("Nothing in quarantine.", "Nessun elemento in quarantena."))
+            return 0
+        rec = quarantine.restore(ctx, eid)
+        if rec["status"] == "restored":
+            print(t("Put back: %s", "Rimesso: %s") % clean_text(rec["path"], 400))
+        else:
+            print(t("Not restored.", "Non rimesso."))
+        for p in rec["problems"]:
+            print("- " + texts.text(texts.PROBLEMS, p))
+        return 0 if rec["status"] == "restored" else 1
+    finally:
         store.close()
 
 
@@ -236,7 +307,7 @@ def main(argv: List[str], config_path: Optional[str] = None, notifier=None) -> i
             notify(t("vulnwatch: startup error, see the logs", "vulnwatch: errore in avvio, vedi i log"))
         raise
     if args.cmd == "report":
-        files = sorted(glob.glob(os.path.join(cfg.state_dir, "reports", "*.md")))
+        files = sorted(glob.glob(os.path.join(cfg.state_dir, "reports", "[0-9]*.md")))
         print(files[-1] if files else t("No report yet.", "Nessun report ancora."))
         return 0 if files else 1
     if args.cmd == "ignore":
@@ -263,8 +334,13 @@ def main(argv: List[str], config_path: Optional[str] = None, notifier=None) -> i
         if problems:
             for p in problems:
                 print("- " + p)
-            print(t("Suspected tampering: nothing applied.", "Manomissione sospetta: non applico nulla."))
+            print(t("Suspected tampering: nothing applied.", "Manomissione sospetta: non applico nulla.") if args.cmd == "apply" else
+                  t("Suspected tampering: stopped.", "Manomissione sospetta: mi fermo."))
             return 2
+        if args.cmd == "host":
+            return _host(cfg, dev, args.deep, notify)
+        if args.cmd == "restore":
+            return _restore(cfg, args.id)
         return _apply(cfg, dev, args.id, args.accept_fresh)
     finally:
         lock.__exit__(None, None, None)
