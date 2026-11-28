@@ -79,6 +79,12 @@ own_root() {
 }
 
 if [ "$MODE" = "uninstall" ]; then
+  # Quarantined files belong to the user: never deleted here, and the command that restores them must stay.
+  if [ "$PURGE" = 1 ] && [ -n "$(as_user find "$STATE_DIR/quarantine" -mindepth 3 -maxdepth 3 -name item -prune 2>/dev/null || true)" ]; then
+    echo "the quarantine still holds files: put them back with  vulnwatch restore  or delete them by hand in" >&2
+    echo "$STATE_DIR/quarantine, then run --uninstall --purge again" >&2
+    exit 1
+  fi
   if [ "$TEST" != 1 ]; then /bin/launchctl bootout "gui/$USER_UID/$LABEL" 2>/dev/null || true; fi
   rm -f "$PLIST" "$WRAPPER"
   rm -rf "$DEST"
