@@ -61,14 +61,14 @@ You can give Full Disk Access to `/usr/bin/python3`, and vulnwatch would then re
 
 ## The malware lists
 
-Both come whole from GitHub, through two hosts that were already allowed (`api.github.com`, `raw.githubusercontent.com`): one request for the latest commit, one for the list of its files, then only the files that changed. Nothing else is asked, and nothing in a request depends on this Mac.
+Both come whole from GitHub, through two hosts that were already allowed (`api.github.com`, `raw.githubusercontent.com`): one request for the latest commit, one for the list of its files, then only the files that changed (156 requests and about a minute the first time, 2 requests a day when nothing changed). Nothing else is asked, and nothing in a request depends on this Mac.
 
 **Integrity.** Each file must match the Git blob hash that its commit declares. A malformed file is refused whole, and the previous copy stays. A list that loses more than half of its files at once is refused. The report shows the version and the date of each list.
 
 | List | Licence | Size (Nov 2026) | Use |
 |---|---|---|---|
 | [ESET malware-ioc](https://github.com/eset/malware-ioc), every `samples.sha256` | BSD-2-Clause | 151 files, 400 kB, 6,156 hashes | Declared as "hexadecimal digests of malware samples", one per line: a match is **certain** and can be quarantined |
-| [signature-base](https://github.com/Neo23x0/signature-base) `hash-iocs.txt`, SHA-256 entries only | Detection Rule License 1.1 | 470 kB, 1,262 hashes | Good coverage, but it also holds attack tools with legitimate uses: a match is **only reported**, with its note and source as the licence asks |
+| [signature-base](https://github.com/Neo23x0/signature-base) `hash-iocs.txt`, SHA-256 entries only | Detection Rule License 1.1 | 470 kB, 1,177 distinct hashes | Good coverage, but it also holds attack tools with legitimate uses: a match is **only reported**, with its note and source as the licence asks |
 
 **Considered and left out:**
 
