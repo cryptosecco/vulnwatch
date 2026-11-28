@@ -384,7 +384,11 @@ class _Agents:
             for name in _PROJECT_HOMES:
                 self.home(os.path.join(p, name), project=True)
             for e in self.children("agents", p):
-                if e.is_file(follow_symlinks=False) and not is_secret_name(e.path) and e.name.lower().endswith(_SCRIPT_EXT):
+                if not e.is_file(follow_symlinks=False):
+                    continue
+                if is_secret_name(e.path):
+                    self.secret(e.path)
+                elif e.name.lower().endswith(_SCRIPT_EXT):
                     self.referenced(e.path)
 
     def plugins(self, base: str, levels: int) -> None:

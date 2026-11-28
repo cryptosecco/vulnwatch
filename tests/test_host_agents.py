@@ -217,7 +217,7 @@ class AgentsTest(unittest.TestCase):
         self.h.put("home/ag/history.jsonl", INJECTION)
         self.h.put("home/ag/auth.json", SECRET, 0o600)
         self.paths("ag")
-        self.assertEqual(self.check().entries, [])
+        self.assertEqual([(e.kind, e.name) for e in self.check().entries], [("secret", "auth.json")])
 
     def test_dangerous_settings(self):
         self.h.put("home/.claude/settings.json", {
