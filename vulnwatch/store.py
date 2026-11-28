@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, started_at TEXT NOT NU
 CREATE TABLE IF NOT EXISTS findings (run_id TEXT NOT NULL, finding_id TEXT NOT NULL, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audits (run_id TEXT NOT NULL, finding_id TEXT NOT NULL, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ignores (finding_id TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hash_files (source TEXT NOT NULL, path TEXT NOT NULL, blob TEXT NOT NULL, fetched_at TEXT NOT NULL,
+    PRIMARY KEY (source, path));
+CREATE TABLE IF NOT EXISTS hashes (sha256 TEXT NOT NULL, source TEXT NOT NULL, path TEXT NOT NULL, note TEXT NOT NULL,
+    PRIMARY KEY (sha256, source, path));
+CREATE TABLE IF NOT EXISTS host_base (date TEXT PRIMARY KEY, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS host_restored (path TEXT NOT NULL, identity TEXT NOT NULL, restored_at TEXT NOT NULL,
+    PRIMARY KEY (path, identity));
 """
 
 
@@ -169,6 +176,53 @@ class Store:
 
     def ignores(self) -> Dict[str, str]:
         return {fid: reason for fid, reason in self._db.execute("SELECT finding_id, reason FROM ignores")}
+
+    # malware hash lists
+    def hash_files(self, source: str) -> Dict[str, str]:
+        return dict(self._db.execute("SELECT path, blob FROM hash_files WHERE source = ?", (source,)))
+
+    def put_hash_file(self, source: str, path: str, blob: str, entries: Iterable[Tuple[str, str]], fetched_at: str) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM hashes WHERE source = ? AND path = ?", (source, path))
+            self._db.executemany("INSERT OR REPLACE INTO hashes (sha256, source, path, note) VALUES (?, ?, ?, ?)",
+                                 [(h, source, path, note) for h, note in entries])
+            self._db.execute("INSERT OR REPLACE INTO hash_files (source, path, blob, fetched_at) VALUES (?, ?, ?, ?)",
+                             (source, path, blob, fetched_at))
+
+    def drop_hash_file(self, source: str, path: str) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM hashes WHERE source = ? AND path = ?", (source, path))
+            self._db.execute("DELETE FROM hash_files WHERE source = ? AND path = ?", (source, path))
+
+    def hash_count(self, source: str) -> int:
+        return int(self._db.execute("SELECT COUNT(DISTINCT sha256) FROM hashes WHERE source = ?", (source,)).fetchone()[0])
+
+    def known_hashes(self) -> Dict[str, List[Tuple[str, str, str]]]:
+        out: Dict[str, List[Tuple[str, str, str]]] = {}
+        for h, source, path, note in self._db.execute("SELECT sha256, source, path, note FROM hashes ORDER BY source, path"):
+            out.setdefault(h, []).append((source, path, note))
+        return out
+
+    # baseline of the host check, one per day
+    def host_base(self, before: str) -> Tuple[Optional[str], List[dict]]:
+        """The newest baseline older than `before`: a second run on the same day compares with the same one."""
+        row = self._db.execute("SELECT date, doc FROM host_base WHERE date < ? ORDER BY date DESC LIMIT 1", (before,)).fetchone()
+        return (row[0], json.loads(row[1])) if row else (None, [])
+
+    def save_host_base(self, date: str, entries: List[dict], keep: int = 14) -> None:
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO host_base (date, doc) VALUES (?, ?)", (date, json.dumps(entries)))
+            self._db.execute("DELETE FROM host_base WHERE date NOT IN (SELECT date FROM host_base ORDER BY date DESC LIMIT ?)", (keep,))
+
+    # what the owner put back from quarantine is not moved again
+    def add_restored(self, path: str, identity: str, restored_at: str) -> None:
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO host_restored (path, identity, restored_at) VALUES (?, ?, ?)",
+                             (json.dumps(path), identity, restored_at))
+
+    def is_restored(self, path: str, identity: str) -> bool:
+        return self._db.execute("SELECT 1 FROM host_restored WHERE path = ? AND identity = ?",
+                                (json.dumps(path), identity)).fetchone() is not None
 
 
 class AlreadyRunning(Exception):
