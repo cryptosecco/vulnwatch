@@ -49,8 +49,13 @@ class PurgeTest(unittest.TestCase):
 
     def test_uninstall_without_purge_keeps_the_quarantine(self):
         os.makedirs(self.item)
-        self.assertEqual(install(self.repo, self.root, self.home, "--uninstall").returncode, 0)
+        r = install(self.repo, self.root, self.home, "--uninstall")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("still in quarantine", r.stderr)
         self.assertTrue(os.path.isdir(self.item))
+
+    def test_uninstall_with_an_empty_quarantine_says_nothing(self):
+        self.assertNotIn("quarantine", install(self.repo, self.root, self.home, "--uninstall").stderr)
 
 
 if __name__ == "__main__":

@@ -6,20 +6,21 @@ file) is left where it is and reported.
 """
 import ctypes
 import errno
+import hashlib
 import json
 import os
 import re
 import stat as st
 from typing import Dict, List, Optional, Tuple
 
-from ..apply import log_action
 from ..sources import iso
 from .context import HostContext
-from .fs import HASH_MAX, ReadError, open_regular, read_text, sha256_fd, under
+from .fs import HASH_MAX, ReadError, loads, open_regular, read_text, real_path, sha256_fd, under
 from .model import Target
-from .sign import system_path
+from .sign import forbidden_path
 
-MAX_PER_RUN = 10
+MAX_PER_DAY = 10
+OWN_LABEL = "local.vulnwatch"
 LAUNCHCTL = "/bin/launchctl"
 INSTALL_ROOT = "/usr/local/libexec/vulnwatch"
 _ID = re.compile(r"^[0-9a-f]{12}$")
@@ -32,14 +33,39 @@ _RENAME_EXCL = 0x00000004   # macOS: fail if the destination exists
 _SF_RESTRICTED = 0x00080000
 _SF_NOUNLINK = 0x00100000
 _FLAGS = st.UF_IMMUTABLE | st.UF_APPEND | st.SF_IMMUTABLE | st.SF_APPEND | _SF_RESTRICTED | _SF_NOUNLINK
+_SERVICE_PATH = re.compile(r"^\s*path = (/.+?)\s*$", re.MULTILINE)
+_TREE_FILES = 50_000
+_TREE_BYTES = 1_000_000_000
 _ITEM = "item"
 _META = "meta.json"
+_IN = ("quarantined", "moving")
 
 
 class Refused(Exception):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
+
+
+class ActionLog:
+    """actions.jsonl, opened before anything moves: without a place to write it down, nothing moves."""
+
+    def __init__(self, path: str):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        info = os.fstat(self.fd)
+        if not st.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            self.close()
+            raise OSError(errno.EINVAL, "actions.jsonl")
+
+    def write(self, record: dict) -> None:
+        data = (json.dumps(record, ensure_ascii=True) + "\n").encode("ascii")
+        if os.write(self.fd, data) != len(data):
+            raise OSError(errno.ENOSPC, "actions.jsonl")
+        os.fsync(self.fd)
+
+    def close(self) -> None:
+        os.close(self.fd)
 
 
 def _rename(sfd: int, src: str, dfd: int, dst: str) -> None:
@@ -57,7 +83,7 @@ def _open_dir(path: str) -> int:
 
 
 def _base(ctx: HostContext) -> str:
-    return os.path.join(os.path.realpath(ctx.cfg.state_dir), "quarantine")
+    return os.path.join(real_path(ctx.cfg.state_dir), "quarantine")
 
 
 def _identity(t: Target) -> str:
@@ -68,9 +94,9 @@ def _allowed_path(ctx: HostContext, path: object) -> str:
     if not isinstance(path, str) or not os.path.isabs(path) or os.path.normpath(path) != path or "\0" in path \
             or not os.path.basename(path):
         raise Refused("path")
-    if system_path(path, ctx.root) or system_path(path):
+    if forbidden_path(path, ctx.root) or forbidden_path(path):
         raise Refused("system")
-    own = [os.path.realpath(p) for p in (ctx.cfg.state_dir, ctx.cfg.log_dir)] + [ctx.cfg.state_dir, ctx.cfg.log_dir, INSTALL_ROOT]
+    own = [real_path(p) for p in (ctx.cfg.state_dir, ctx.cfg.log_dir)] + [ctx.cfg.state_dir, ctx.cfg.log_dir, INSTALL_ROOT]
     if any(under(path, p) for p in own):
         raise Refused("own")
     return path
@@ -100,6 +126,9 @@ def _open_item(t: Target, name: str, pfd: int) -> Tuple[int, os.stat_result]:
         if info.st_nlink > 1:
             raise Refused("hard_links")
         fd = open_regular(name, HASH_MAX, dir_fd=pfd, to_hash=True)
+        if os.pread(fd, 2, 0) == b"MZ":
+            os.close(fd)
+            raise Refused("windows")  # a Windows program does nothing here: only reported
     now = os.fstat(fd)
     if (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
         os.close(fd)
@@ -116,7 +145,7 @@ def _matches(t: Target, fd: int) -> bool:
         return False
     with os.fdopen(pj, "rb") as f:
         try:
-            doc = json.loads(f.read().decode("utf-8", "replace"))
+            doc = loads(f.read().decode("utf-8", "replace"))
         except ValueError:
             return False
     return isinstance(doc, dict) and doc.get("name") == t.package and doc.get("version") == t.version
@@ -158,7 +187,7 @@ def _unload(ctx: HostContext, t: Target, path: str, problems: List[str]) -> List
     out = []
     for plist, label, program in dict.fromkeys(ctx.agents):
         inside = bool(t.package) and bool(program) and under(program, path)
-        if not inside and path not in (program, os.path.realpath(plist)):
+        if not inside and path not in (program, real_path(plist)):
             continue
         if under(plist, ctx.sys("/Library/LaunchDaemons")):
             problems.append("daemon")  # the system domain needs the owner's password
@@ -169,9 +198,15 @@ def _unload(ctx: HostContext, t: Target, path: str, problems: List[str]) -> List
         service = "gui/%d/%s" % (ctx.uid, label)
         if any(a["label"] == label for a in out):
             continue
-        loaded = ctx.run([LAUNCHCTL, "print", service], timeout=20).returncode == 0
+        r = ctx.run([LAUNCHCTL, "print", service], timeout=20)
         gone = False
-        if loaded:
+        if r.returncode == 0:
+            # The label is only what the file claims: the service must have been loaded from this very file.
+            m = _SERVICE_PATH.search(r.stdout or "")
+            low = label.casefold()
+            if low == OWN_LABEL or low.startswith("com.apple.") or not m or real_path(m.group(1)) != real_path(plist):
+                problems.append("not_its_service")
+                continue
             gone = ctx.run([LAUNCHCTL, "bootout", service], timeout=60).returncode == 0
             if not gone:
                 problems.append("bootout")
@@ -179,13 +214,56 @@ def _unload(ctx: HostContext, t: Target, path: str, problems: List[str]) -> List
     return out
 
 
-def _finish(ctx: HostContext, action: str, rec: dict) -> dict:
-    record = dict({"time": ctx.now.isoformat(), "action": action}, **rec)
-    log_action(ctx.actions_log, record)
-    return record
+def _record(ctx: HostContext, action: str, rec: dict) -> dict:
+    return dict({"time": ctx.now.isoformat(), "action": action}, **rec)
 
 
-def _quarantine(ctx: HostContext, t: Target, rec: dict) -> None:
+def _finish(ctx: HostContext, log: Optional[ActionLog], action: str, rec: dict) -> dict:
+    try:
+        if log is None:
+            raise OSError(errno.EBADF, "actions.jsonl")
+        log.write(_record(ctx, action, rec))
+    except OSError:
+        rec["problems"].append("log")
+    return _record(ctx, action, rec)
+
+
+def _same_volume(ctx: HostContext, info: os.stat_result) -> bool:
+    return info.st_dev == os.stat(real_path(ctx.cfg.state_dir)).st_dev
+
+
+def _tree(item: str) -> str:
+    """Identity of a folder: every name, type, size and content in it (contents up to a budget)."""
+    rows, left = [], _TREE_BYTES
+    for d, dirs, files in os.walk(item, followlinks=False):
+        dirs.sort()
+        for n in sorted(dirs + files):
+            p = os.path.join(d, n)
+            rel = os.path.relpath(p, item)
+            try:
+                info = os.lstat(p)
+                if st.S_ISLNK(info.st_mode):
+                    what = "link " + os.readlink(p)
+                elif st.S_ISREG(info.st_mode):
+                    what = "file %d" % info.st_size
+                    if info.st_size <= left:
+                        left -= info.st_size
+                        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                        try:
+                            what += " " + sha256_fd(fd)
+                        finally:
+                            os.close(fd)
+                else:
+                    what = "type %o" % st.S_IFMT(info.st_mode)
+            except OSError as e:
+                what = "unreadable %s" % e.errno
+            rows.append("%s\0%s" % (rel, what))
+            if len(rows) > _TREE_FILES:
+                raise Refused("too_big")
+    return hashlib.sha256("\n".join(sorted(rows)).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _quarantine(ctx: HostContext, t: Target, rec: dict, log: ActionLog) -> None:
     if os.geteuid() == 0:
         raise Refused("root")
     path = _allowed_path(ctx, t.path)
@@ -206,15 +284,22 @@ def _quarantine(ctx: HostContext, t: Target, rec: dict) -> None:
         if not _matches(t, fd):
             raise Refused("changed")
         _not_apple(ctx, path)
-        if st.S_ISDIR(info.st_mode) and info.st_dev != os.stat(os.path.realpath(ctx.cfg.state_dir)).st_dev:
+        if st.S_ISDIR(info.st_mode) and not _same_volume(ctx, info):
             raise Refused("other_volume")
         folder = _folder(ctx, ctx.now.strftime("%Y-%m-%d"), t.entry_id)
         qfd = _open_dir(folder)
-        rec["agents"] = _unload(ctx, t, path, rec["problems"])
+        tree = _tree(path) if t.package else ""
         meta = {"id": t.entry_id, "status": "moving", "path": path, "mode": st.S_IMODE(info.st_mode), "ino": info.st_ino,
                 "dev": info.st_dev, "kind": "package" if t.package else "file", "sha256": t.sha256, "package": t.package,
-                "version": t.version, "advisory": t.advisory, "reason": t.reason, "agents": rec["agents"], "time": iso(ctx.now)}
+                "version": t.version, "advisory": t.advisory, "reason": t.reason, "agents": [], "tree": tree, "time": iso(ctx.now)}
         _write_meta(qfd, meta)
+        try:
+            log.write(_record(ctx, "quarantine", dict(rec, status="moving", where=folder)))
+        except OSError as e:
+            raise Refused("log") from e
+        rec["agents"] = meta["agents"] = _unload(ctx, t, path, rec["problems"])
+        if meta["agents"]:
+            _write_meta(qfd, meta)
         try:
             _rename(pfd, name, qfd, _ITEM)
         except OSError as e:
@@ -229,6 +314,8 @@ def _quarantine(ctx: HostContext, t: Target, rec: dict) -> None:
                 # The old name was taken meanwhile: whatever was moved stays in the folder, whole, for the owner.
                 rec["where"], rec["status"] = folder, "failed"
                 rec["problems"].append("stuck")
+                meta["status"] = "stuck"
+                _write_meta(qfd, meta)
                 return
             moved = False
             raise Refused("changed")
@@ -240,7 +327,7 @@ def _quarantine(ctx: HostContext, t: Target, rec: dict) -> None:
         except OSError:
             rec["problems"].append("error")  # moved all the same, and `restore` works from the first note
     finally:
-        if folder and not moved:
+        if folder and not moved and not os.path.lexists(os.path.join(folder, _ITEM)):
             _load(ctx, rec.get("agents") or [])
             _discard(folder)
         for f in (fd, qfd, pfd):
@@ -260,23 +347,77 @@ def _discard(folder: str) -> None:
         pass
 
 
+def _used_today(ctx: HostContext) -> int:
+    """Everything moved today by any run, put back or not."""
+    try:
+        return sum(1 for n in os.listdir(os.path.join(_base(ctx), ctx.now.strftime("%Y-%m-%d"))) if _FOLDER.match(n))
+    except OSError:
+        return 0
+
+
 def run(ctx: HostContext, targets: List[Target]) -> List[dict]:
+    if not targets:
+        return []
     out = []
+    log: Optional[ActionLog] = None
+    try:
+        log = ActionLog(ctx.actions_log)
+    except OSError:
+        pass
+    # So many matches look like a bad list: the owner decides. The count is for the day, over all the runs.
+    too_many = _used_today(ctx) + len(targets) > MAX_PER_DAY
     for t in targets:
         rec = {"id": t.entry_id, "path": t.path, "reason": t.reason, "sha256": t.sha256, "package": t.package, "version": t.version,
                "advisory": t.advisory, "problems": [], "status": "quarantined"}
         try:
-            if len(targets) > MAX_PER_RUN:
-                raise Refused("too_many")  # so many matches at once look like a bad list: the owner decides
-            _quarantine(ctx, t, rec)
+            if log is None:
+                raise Refused("log")
+            if too_many:
+                raise Refused("too_many")
+            _quarantine(ctx, t, rec, log)
         except Refused as e:
             rec["status"], rec["problems"] = "refused", [e.code]
         except ReadError as e:
             rec["status"], rec["problems"] = "refused", [e.reason]
         except OSError as e:
             rec["status"], rec["problems"] = "failed", ["denied" if e.errno in (errno.EACCES, errno.EPERM) else "error"]
-        out.append(_finish(ctx, "quarantine", rec))
+        if log is None:
+            out.append(_record(ctx, "quarantine", rec))
+        else:
+            out.append(_finish(ctx, log, "quarantine", rec))
+    if log is not None:
+        log.close()
     return out
+
+
+def recover(ctx: HostContext) -> None:
+    """A run that was killed halfway: close what had been moved, load again what had only been unloaded."""
+    for folder, meta in _metas(ctx):
+        if meta.get("status") != "moving":
+            continue
+        try:
+            log: Optional[ActionLog] = ActionLog(ctx.actions_log)
+        except OSError:
+            return
+        rec = {"id": meta["id"], "path": meta.get("path"), "problems": [], "status": "quarantined", "where": folder}
+        try:
+            if os.path.lexists(os.path.join(folder, _ITEM)):
+                qfd = _open_dir(folder)
+                try:
+                    os.chmod(_ITEM, 0, dir_fd=qfd, follow_symlinks=False)
+                    meta["status"] = "quarantined"
+                    _write_meta(qfd, meta)
+                finally:
+                    os.close(qfd)
+            else:
+                rec["status"] = "not moved"
+                agents = meta.get("agents")
+                rec["problems"] = _load(ctx, agents if isinstance(agents, list) else [])
+                _discard(folder)
+        except OSError:
+            rec["problems"].append("error")
+        _finish(ctx, log, "recover", rec)
+        log.close()
 
 
 def _metas(ctx: HostContext) -> List[Tuple[str, dict]]:
@@ -297,7 +438,7 @@ def _metas(ctx: HostContext) -> List[Tuple[str, dict]]:
             if not m:
                 continue
             try:
-                doc = json.loads(read_text(os.path.join(d, n, _META)))
+                doc = loads(read_text(os.path.join(d, n, _META)))
             except (ReadError, ValueError):
                 continue
             if isinstance(doc, dict) and doc.get("id") == m.group(1):
@@ -306,7 +447,9 @@ def _metas(ctx: HostContext) -> List[Tuple[str, dict]]:
 
 
 def listing(ctx: HostContext) -> List[Dict[str, object]]:
-    return [{"id": m["id"], "path": m.get("path"), "status": m.get("status"), "time": m.get("time")} for _, m in _metas(ctx)]
+    """What can be put back, a move interrupted halfway included."""
+    return [{"id": m["id"], "path": m.get("path"), "status": m.get("status"), "time": m.get("time")} for d, m in _metas(ctx)
+            if m.get("status") in _IN and os.path.lexists(os.path.join(d, _ITEM))]
 
 
 def _load(ctx: HostContext, agents: List[dict]) -> List[str]:
@@ -350,7 +493,7 @@ def _restore(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
         if info.st_ino != meta.get("ino") or not (st.S_ISREG if is_file else st.S_ISDIR)(info.st_mode):
             raise Refused("changed")
         if is_file:
-            os.chmod(_ITEM, 0o500, dir_fd=qfd)
+            os.chmod(_ITEM, 0o500, dir_fd=qfd, follow_symlinks=False)
             opened = True
             fd = open_regular(_ITEM, HASH_MAX, dir_fd=qfd)
             try:
@@ -358,7 +501,13 @@ def _restore(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
                     raise Refused("changed")
             finally:
                 os.close(fd)
-        os.chmod(_ITEM, mode, dir_fd=qfd)
+        elif meta.get("tree"):
+            os.chmod(_ITEM, 0o700, dir_fd=qfd, follow_symlinks=False)
+            opened = True
+            if _tree(os.path.join(folder, _ITEM)) != meta["tree"]:
+                raise Refused("changed")
+        # Only the ordinary permissions: special bits (setuid) are not given back.
+        os.chmod(_ITEM, mode & 0o777, dir_fd=qfd, follow_symlinks=False)
         opened = True
         try:
             _rename(qfd, _ITEM, pfd, name)
@@ -373,7 +522,7 @@ def _restore(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
     finally:
         if opened and not back:
             try:
-                os.chmod(_ITEM, 0, dir_fd=qfd)
+                os.chmod(_ITEM, 0, dir_fd=qfd, follow_symlinks=False)
             except OSError:
                 pass
         for f in (qfd, pfd):
@@ -383,8 +532,12 @@ def _restore(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
 
 def restore(ctx: HostContext, eid: object) -> dict:
     rec = {"id": eid if isinstance(eid, str) and _ID.match(eid) else "", "path": "", "problems": [], "status": "restored"}
+    try:
+        log: Optional[ActionLog] = ActionLog(ctx.actions_log)
+    except OSError:
+        log = None
     found: Optional[Tuple[str, dict]] = next(((d, m) for d, m in _metas(ctx) if rec["id"] and m["id"] == rec["id"]
-                                              and m.get("status") in ("quarantined", "moving")
+                                              and m.get("status") in _IN
                                               and os.path.lexists(os.path.join(d, _ITEM))), None)
     try:
         if found is None:
@@ -400,4 +553,7 @@ def restore(ctx: HostContext, eid: object) -> dict:
     except (OSError, ReadError) as e:
         denied = getattr(e, "errno", None) in (errno.EACCES, errno.EPERM) or getattr(e, "reason", "") == "denied"
         rec["status"], rec["problems"] = "failed", ["denied" if denied else "error"]
-    return _finish(ctx, "restore", rec)
+    out = _finish(ctx, log, "restore", rec)
+    if log is not None:
+        log.close()
+    return out

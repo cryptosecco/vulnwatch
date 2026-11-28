@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import json
 import os
@@ -5,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import unittest
+from datetime import timedelta
 from unittest import mock
 
 from tests.host_helpers import UID, FakeHost, done
@@ -64,7 +66,7 @@ class MoveTest(QuarantineCase):
         self.assertEqual(stat.S_IMODE(os.lstat(os.path.join(d, "item")).st_mode), 0)
         for x in (d, os.path.dirname(d), os.path.dirname(os.path.dirname(d))):
             self.assertEqual(stat.S_IMODE(os.lstat(x).st_mode), 0o700)
-        self.assertEqual([(r["action"], r["status"], r["path"]) for r in self.log()], [("quarantine", "quarantined", p)])
+        self.assertEqual([(r["action"], r["status"], r["path"]) for r in self.log()], [("quarantine", "moving", p), ("quarantine", "quarantined", p)])
 
     def test_content_changed_since_the_match(self):
         p = self.bad()
@@ -236,19 +238,158 @@ class MoveTest(QuarantineCase):
         with mock.patch.object(q.os, "geteuid", return_value=0):
             self.assert_untouched(p, self.run_one(p), "root")
 
-    def test_too_many_matches_stop_everything(self):
-        targets = [self.target(self.bad("home/m/evil%d" % i), eid="%012x" % i) for i in range(q.MAX_PER_RUN + 1)]
-        recs = q.run(self.ctx, targets)
-        self.assertEqual({r["status"] for r in recs}, {"refused"})
-        self.assertEqual({r["problems"][0] for r in recs}, {"too_many"})
+    def test_ten_a_day_at_most(self):
+        recs = q.run(self.ctx, [self.target(self.bad("home/m/evil%d" % i), eid="%012x" % i) for i in range(11)])
+        self.assertEqual({(r["status"], r["problems"][0]) for r in recs}, {("refused", "too_many")})
         self.assertEqual(self.quarantined(), [])
+        recs = q.run(self.ctx, [self.target(self.h.path("home/m/evil%d" % i), eid="%012x" % i) for i in range(10)])
+        self.assertEqual({r["status"] for r in recs}, {"quarantined"})
+        self.assertEqual(len(self.quarantined()), 10)
+
+    def test_ten_a_day_over_all_the_runs(self):
+        for i in range(8):
+            self.assertEqual(self.run_one(self.bad("home/m/a%d" % i), eid="a%011x" % i)["status"], "quarantined")
+        q.restore(self.ctx, "a%011x" % 0)  # putting one back does not make room
+        more = [self.target(self.bad("home/m/b%d" % i), eid="b%011x" % i) for i in range(3)]
+        self.assertEqual({r["problems"][0] for r in q.run(self.ctx, more)}, {"too_many"})
+        self.assertEqual({r["status"] for r in q.run(self.ctx, more[:2])}, {"quarantined"})
+        self.assertEqual(q.run(self.ctx, more[2:])[0]["problems"], ["too_many"])
+        tomorrow = dataclasses.replace(self.ctx, now=self.ctx.now + timedelta(days=1))
+        self.assertEqual(q.run(tomorrow, more[2:])[0]["status"], "quarantined")
+
+    def test_only_the_service_of_that_plist_is_unloaded(self):
+        for label in ("local.vulnwatch", "com.apple.Finder", "com.1password.agent"):
+            p = self.bad()
+            plist = self.h.agent(label, [p], rel="home/Library/LaunchAgents/zz.plist")
+            self.ctx.agents = [(plist, label, p)]
+            self.h.load(label, "/Library/LaunchAgents/%s.plist" % label)  # the real one, somebody else's
+            rec = self.run_one(p)
+            self.assertEqual((rec["status"], rec["problems"]), ("quarantined", ["not_its_service"]), label)
+            self.assertEqual(self.h.mac.ran("/bin/launchctl", "bootout"), [])
+            q.restore(self.ctx, EID)
+            self.h.store._db.execute("DELETE FROM host_restored")
+
+    def test_apple_s_labels_and_vulnwatch_s_own_are_never_unloaded(self):
+        for label in ("local.vulnwatch", "LOCAL.vulnwatch", "com.apple.x", "com.apple.Finder"):
+            p = self.bad()
+            plist = self.h.agent(label, [p])
+            self.ctx.agents = [(plist, label, p)]
+            self.h.load(label, plist)
+            self.assertEqual(self.run_one(p)["problems"], ["not_its_service"], label)
+            self.assertEqual(self.h.mac.ran("/bin/launchctl", "bootout"), [])
+            q.restore(self.ctx, EID)
+            self.h.store._db.execute("DELETE FROM host_restored")
+
+    def test_service_without_a_plist_is_not_unloaded(self):
+        p = self.bad()
+        plist = self.h.agent("com.evil.agent", [p])
+        self.ctx.agents = [(plist, "com.evil.agent", p)]
+        self.h.mac.loaded.add("gui/%d/com.evil.agent" % UID)
+        self.assertEqual(self.run_one(p)["problems"], ["not_its_service"])
+
+    def test_agent_is_loaded_again_if_the_move_fails(self):
+        import errno
+        prog = self.bad()
+        plist = self.h.agent("com.evil.agent", [prog])
+        self.ctx.agents.append((plist, "com.evil.agent", prog))
+        self.h.load("com.evil.agent", plist)
+        with mock.patch.object(q, "_rename", side_effect=OSError(errno.EXDEV, "x")):
+            self.assert_untouched(prog, self.run_one(prog), "other_volume")
+        self.assertEqual(self.h.mac.loaded, {"gui/%d/com.evil.agent" % UID})
+
+    def test_nothing_moves_without_a_log(self):
+        for spoil in (lambda: os.mkdir(self.h.log), lambda: (self.h.put("home/Library/Logs/vulnwatch/actions.jsonl"), os.chmod(self.h.log, 0o400)),
+                      lambda: os.symlink(self.h.put("home/zshrc", "a\n"), self.h.log), lambda: os.mkfifo(self.h.log),
+                      lambda: os.link(self.h.put("home/bashrc", "a\n"), self.h.log)):
+            p = self.bad()
+            spoil()
+            self.assert_untouched(p, self.run_one(p), "log")
+            os.rmdir(self.h.log) if os.path.isdir(self.h.log) else os.remove(self.h.log)
+        for n in ("zshrc", "bashrc"):
+            with open(self.h.path("home/" + n)) as f:
+                self.assertEqual(f.read(), "a\n")
+
+    def test_the_log_is_written_before_the_move(self):
+        p = self.bad()
+        real = q._rename
+
+        def crash(sfd, src, dfd, dst):
+            real(sfd, src, dfd, dst)
+            raise KeyboardInterrupt
+        with mock.patch.object(q, "_rename", crash):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_one(p)
+        self.assertEqual([(r["action"], r["status"], r["path"]) for r in self.log()], [("quarantine", "moving", p)])
+
+    def test_windows_program(self):
+        p = self.h.put("home/x.exe", b"MZ harmless", 0o755)
+        self.assert_untouched(p, self.run_one(p, sha=hashlib.sha256(b"MZ harmless").hexdigest()), "windows")
+
+    def test_own_folders(self):
+        os.makedirs(self.h.path("home/x"))
+        for p in (q.INSTALL_ROOT + "/vulnwatch.py", self.h.log):
+            rec = q.run(self.ctx, [self.target(p)])[0]
+            self.assertEqual((rec["status"], rec["problems"]), ("refused", ["own"]), p)
+
+    def test_quarantine_folder_of_somebody_else(self):
+        p = self.bad()
+        with mock.patch.object(q.os, "geteuid", return_value=UID + 1):
+            self.assert_untouched(p, self.run_one(p), "own")
+
+    def test_quarantine_folder_left_open(self):
+        base = os.path.join(self.h.cfg.state_dir, "quarantine", "2026-11-03")
+        os.makedirs(base)
+        os.chmod(base, 0o755)
+        os.chmod(os.path.dirname(base), 0o777)
+        self.assertEqual(self.run_one(self.bad())["status"], "quarantined")
+        self.assertEqual({stat.S_IMODE(os.stat(x).st_mode) for x in (base, os.path.dirname(base))}, {0o700})
+
+    def test_quarantine_folder_that_is_a_link(self):
+        os.makedirs(self.h.path("home/elsewhere"))
+        os.symlink(self.h.path("home/elsewhere"), os.path.join(self.h.cfg.state_dir, "quarantine"))
+        p = self.bad()
+        self.assertEqual(self.run_one(p)["status"], "failed")
+        self.assertTrue(os.path.isfile(p))
+        self.assertEqual(os.listdir(self.h.path("home/elsewhere")), [])
+
+    def test_stopped_halfway_and_found_the_day_after(self):
+        """Killed after the move: the item is closed and listed. Killed before it: the agent is loaded again."""
+        p = self.bad()
+        real = q._rename
+
+        def crash(sfd, src, dfd, dst):
+            real(sfd, src, dfd, dst)
+            raise KeyboardInterrupt
+        with mock.patch.object(q, "_rename", crash):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_one(p)
+        item = os.path.join(self.quarantined()[0], "item")
+        self.assertEqual([x["status"] for x in q.listing(self.ctx)], ["moving"])
+        self.assertNotEqual(stat.S_IMODE(os.lstat(item).st_mode), 0)
+        q.recover(self.ctx)
+        self.assertEqual(stat.S_IMODE(os.lstat(item).st_mode), 0)
+        self.assertEqual([x["status"] for x in q.listing(self.ctx)], ["quarantined"])
+        self.assertEqual(q.restore(self.ctx, EID)["status"], "restored")
+
+        self.h.store._db.execute("DELETE FROM host_restored")
+        plist = self.h.agent("com.evil.agent", [p])
+        self.ctx.agents.append((plist, "com.evil.agent", p))
+        self.h.load("com.evil.agent", plist)
+        with mock.patch.object(q, "_rename", side_effect=KeyboardInterrupt), mock.patch.object(q, "_discard"), mock.patch.object(q, "_load"):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_one(p)
+        self.assertEqual(self.h.mac.loaded, set())
+        q.recover(self.ctx)
+        self.assertEqual(self.h.mac.loaded, {"gui/%d/com.evil.agent" % UID})
+        self.assertTrue(os.path.isfile(p))
+        self.assertEqual(q.listing(self.ctx), [])
 
     def test_launch_agent_is_unloaded_first(self):
         p = self.h.agent("com.evil.agent", ["/usr/bin/true"])
         with open(p, "rb") as f:
             sha = hashlib.sha256(f.read()).hexdigest()
         self.ctx.agents.append((p, "com.evil.agent", "/usr/bin/true"))
-        self.h.mac.loaded.add("gui/%d/com.evil.agent" % UID)
+        self.h.load("com.evil.agent", p)
         rec = self.run_one(p, sha=sha)
         self.assertEqual(rec["status"], "quarantined")
         self.assertEqual(self.h.mac.ran("/bin/launchctl", "bootout"), [["/bin/launchctl", "bootout", "gui/%d/com.evil.agent" % UID]])
@@ -261,7 +402,7 @@ class MoveTest(QuarantineCase):
         prog = self.bad()
         plist = self.h.agent("com.evil.agent", [prog])
         self.ctx.agents.append((plist, "com.evil.agent", prog))
-        self.h.mac.loaded.add("gui/%d/com.evil.agent" % UID)
+        self.h.load("com.evil.agent", plist)
         self.assertEqual(self.run_one(prog)["status"], "quarantined")
         self.assertEqual(self.h.mac.loaded, set())
         self.assertTrue(os.path.isfile(plist))
@@ -289,7 +430,7 @@ class MoveTest(QuarantineCase):
         prog = self.bad()
         plist = self.h.agent("com.evil.agent", [prog])
         self.ctx.agents.append((plist, "com.evil.agent", prog))
-        self.h.mac.loaded.add("gui/%d/com.evil.agent" % UID)
+        self.h.load("com.evil.agent", plist)
         self.h.mac.answers[("/bin/launchctl", "bootout", "gui/%d/com.evil.agent" % UID)] = done(5)
         rec = self.run_one(prog)
         self.assertEqual((rec["status"], rec["problems"]), ("quarantined", ["bootout"]))
@@ -363,7 +504,8 @@ class RestoreTest(QuarantineCase):
             os.remove(p)
             shutil.rmtree(os.path.join(self.h.cfg.state_dir, "quarantine"))
             self.h.store._db.execute("DELETE FROM host_restored")
-        self.assertEqual([r["action"] for r in self.log()][:2], ["quarantine", "restore"])
+        self.assertEqual([r["action"] for r in self.log()][:2], ["quarantine", "quarantine"])
+        self.assertEqual(self.log()[2]["action"], "restore")
 
     def test_restored_file_is_not_moved_again(self):
         p = self.bad()
@@ -443,7 +585,7 @@ class RestoreTest(QuarantineCase):
         prog = self.bad()
         plist = self.h.agent("com.evil.agent", [prog])
         self.ctx.agents.append((plist, "com.evil.agent", prog))
-        self.h.mac.loaded.add("gui/%d/com.evil.agent" % UID)
+        self.h.load("com.evil.agent", plist)
         self.run_one(prog)
         other = self.h.agent("com.other", ["/usr/bin/true"], rel="home/elsewhere/com.other.plist")
         meta = os.path.join(self.quarantined()[0], "meta.json")
@@ -455,6 +597,95 @@ class RestoreTest(QuarantineCase):
         rec = q.restore(self.ctx, EID)
         self.assertEqual((rec["status"], rec["problems"]), ("restored", ["bootstrap", "bootstrap"]))
         self.assertEqual(self.h.mac.loaded, set())
+
+    def edit_meta(self, **change):
+        meta = os.path.join(self.quarantined()[0], "meta.json")
+        with open(meta) as f:
+            doc = json.load(f)
+        doc.update(change)
+        with open(meta, "w") as f:
+            json.dump(doc, f)
+
+    def test_never_as_root(self):
+        p = self.bad()
+        self.run_one(p)
+        with mock.patch.object(q.os, "geteuid", return_value=0):
+            self.assertEqual(q.restore(self.ctx, EID)["problems"], ["root"])
+        self.assertFalse(os.path.lexists(p))
+
+    def test_another_item_in_its_place(self):
+        p = self.bad()
+        self.run_one(p)
+        item = os.path.join(self.quarantined()[0], "item")
+        os.rename(item, item + ".x")
+        self.h.put("home/same", BAD)
+        os.rename(self.h.path("home/same"), item)  # the same content, another file
+        self.assertEqual(q.restore(self.ctx, EID)["problems"], ["changed"])
+        os.remove(item)
+        victim = self.h.put("home/victim", b"v", 0o644)
+        os.symlink(victim, item)
+        self.assertEqual(q.restore(self.ctx, EID)["problems"], ["changed"])
+        self.assertEqual(stat.S_IMODE(os.lstat(victim).st_mode), 0o644)
+        self.assertFalse(os.path.lexists(p))
+
+    def test_wrong_type(self):
+        p = self.bad()
+        self.run_one(p)
+        self.edit_meta(kind="package")
+        self.assertEqual(q.restore(self.ctx, EID)["problems"], ["changed"])
+        self.assertFalse(os.path.lexists(p))
+
+    def test_link_swapped_in_during_the_restore(self):
+        p = self.bad()
+        self.run_one(p)
+        item = os.path.join(self.quarantined()[0], "item")
+        victim = self.h.put("home/victim", b"v", 0o644)
+        real, done_ = os.chmod, []
+
+        def swap(path, mode, **kw):
+            if path == "item" and not done_:
+                done_.append(1)
+                os.rename(item, item + ".x")
+                os.symlink(victim, item)
+            return real(path, mode, **kw)
+        with mock.patch.object(q.os, "chmod", swap):
+            rec = q.restore(self.ctx, EID)
+        self.assertNotEqual(rec["status"], "restored")
+        self.assertEqual(stat.S_IMODE(os.lstat(victim).st_mode), 0o644)
+
+    def test_bad_mode_in_the_note(self):
+        p = self.bad()
+        self.run_one(p)
+        for mode in ("0755", -1, True, 0o20000, None, 1.5):
+            self.edit_meta(mode=mode)
+            self.assertEqual(q.restore(self.ctx, EID)["status"], "refused", mode)
+        self.assertFalse(os.path.lexists(p))
+        self.edit_meta(mode=0o6755)  # special bits are not given back
+        self.assertEqual(q.restore(self.ctx, EID)["status"], "restored")
+        self.assertEqual(stat.S_IMODE(os.lstat(p).st_mode), 0o755)
+
+    def test_note_that_says_it_was_already_restored(self):
+        p = self.bad()
+        self.run_one(p)
+        self.edit_meta(status="restored")
+        self.assertEqual(q.restore(self.ctx, EID)["problems"], ["unknown_id"])
+        self.assertFalse(os.path.lexists(p))
+
+    def test_note_in_the_folder_of_another_id(self):
+        p = self.bad()
+        self.run_one(p)
+        self.edit_meta(id="f" * 12)
+        for eid in (EID, "f" * 12):
+            self.assertEqual(q.restore(self.ctx, eid)["problems"], ["unknown_id"])
+
+    def test_restore_works_without_a_log_and_says_so(self):
+        p = self.bad()
+        self.run_one(p)
+        os.remove(self.h.log)
+        os.mkdir(self.h.log)
+        rec = q.restore(self.ctx, EID)
+        self.assertEqual((rec["status"], rec["problems"]), ("restored", ["log"]))
+        self.assertTrue(os.path.isfile(p))
 
     def test_unknown_or_hostile_id(self):
         for x in ("f" * 12, "../../etc", "", "0123456789AB", "0123456789ab/..", None):
@@ -501,6 +732,34 @@ class PackageTest(QuarantineCase):
         with open(os.path.join(d, "lib", "index.js")) as f:
             self.assertEqual(f.read(), "x")
 
+    def test_package_changed_in_quarantine(self):
+        d = self.package()
+        self.run_one(d)
+        item = os.path.join(self.quarantined()[0], "item")
+        for spoil in (lambda: self.write(item, "lib/index.js", "changed"), lambda: self.write(item, "new.js", "x"),
+                      lambda: os.remove(os.path.join(item, "lib", "index.js")), lambda: os.symlink("/x", os.path.join(item, "l"))):
+            os.chmod(item, 0o700)
+            spoil()
+            os.chmod(item, 0)
+            self.assertEqual(q.restore(self.ctx, EID)["problems"], ["changed"])
+            self.assertEqual(stat.S_IMODE(os.lstat(item).st_mode), 0)
+            os.chmod(item, 0o700)
+            for n in ("new.js", "l"):
+                if os.path.lexists(os.path.join(item, n)):
+                    os.remove(os.path.join(item, n))
+            self.write(item, "lib/index.js", "x")
+            os.chmod(item, 0)
+        self.assertEqual(q.restore(self.ctx, EID)["status"], "restored")
+
+    def write(self, item, rel, text):
+        with open(os.path.join(item, rel), "w") as f:
+            f.write(text)
+
+    def test_package_on_another_volume(self):
+        d = self.package()
+        with mock.patch.object(q, "_same_volume", return_value=False):
+            self.assert_untouched(d, self.run_one(d), "other_volume")
+
     def test_hard_linked_files_of_a_shared_store_keep_their_permissions(self):
         d = self.package()
         store = self.h.path("home/store-index.js")
@@ -513,7 +772,7 @@ class PackageTest(QuarantineCase):
         prog = os.path.join(d, "lib", "index.js")
         plist = self.h.agent("com.evil.agent", [prog])
         self.ctx.agents.append((plist, "com.evil.agent", prog))
-        self.h.mac.loaded.add("gui/%d/com.evil.agent" % UID)
+        self.h.load("com.evil.agent", plist)
         self.assertEqual(self.run_one(d)["status"], "quarantined")
         self.assertEqual(self.h.mac.loaded, set())
 
