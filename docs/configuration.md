@@ -37,14 +37,14 @@ The `host` object controls [the check of this Mac](host.md). Every key in it is 
 |---|---|---|---|
 | `host.enabled` | bool | `true` | Run the check of this Mac after the daily vulnerability check. |
 | `host.quarantine` | bool | `false` | `true` = move known malware (certain cases only) into quarantine. `false` = report it and move nothing. |
-| `host.agent_paths` | list of paths | `[]` | More places of your agents: folders laid out like `~/.claude` (instructions, skills, hooks, settings, MCP servers), folders of scripts, or single files. Globs are allowed, for example `["~/work/my-agents/*", "~/work/agent-hooks"]`. |
+| `host.agent_paths` | list of paths | `[]` | More places of your agents: folders laid out like `~/.claude`, folders of scripts, or single files. Globs are allowed, for example `["~/.my-agent", "~/work/my-agents/*", "~/Code/*/.my-agent"]`. [What is read in each](host.md#where-your-agents-are). |
 | `host.bin_dirs` | list of paths | `[]` | More folders of commands to watch, besides `/usr/local/bin`, `/opt/homebrew/bin`, `~/.local/bin` and similar. |
 
 ## Sources and limits (leave as is unless you know why)
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `cooldown_hours` | int | `48` | A release must be at least this old before it is applied (`--accept-fresh` overrides it for one apply). |
+| `cooldown_hours` | int | `48` | A release must be at least this old before it is applied (`--accept-fresh` overrides it for one apply), and a malware hash must have been in the list for as long before a file is moved to quarantine. |
 | `backfill_days` | int | `90` | How far back the first run reads cve.now. |
 | `max_records_per_run` | int | `3000` | At most this many CVE records are downloaded per run; the rest stays queued for the next day. |
 | `min_request_interval` | number | `0.2` | Seconds between any two requests. |
@@ -63,5 +63,5 @@ The `host` object controls [the check of this Mac](host.md). Every key in it is 
 | 0 | Done (the report says whether every source answered and what could not be examined). |
 | 1 | Invalid configuration or wrong user. |
 | 2 | Suspected tampering: the installed copy does not match its manifest; nothing was fetched or applied. |
-| 3 | No data, or the inventory failed; for `host`, the check failed. |
-| 4 | Another run is still in progress. |
+| 3 | No data, or the inventory failed; for `host`, the check failed or was stopped at its deadline. |
+| 4 | Another run is still in progress (`host` and `restore` have a lock of their own, so they never keep `run` waiting). |

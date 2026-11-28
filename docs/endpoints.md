@@ -89,9 +89,11 @@ Fixture: `github/commits_hello.json`.
 | `https://objective-see.org/malware.json` | 200, 64 kB | 152 SHA-256 di malware per Mac, ma nessuna licenza dichiarata: scartata. |
 | `https://database.clamav.net/daily.cvd`, `…/main.cvd` | **403** | Solo per l'aggiornatore di ClamAV: scartati. |
 
-`api.github.com` senza autenticazione accetta 60 richieste all'ora: le due liste ne usano 2 al giorno quando non cambia nulla, 4 quando cambiano entrambe.
+`api.github.com` senza autenticazione accetta 60 richieste all'ora: le due liste ne usano 2 al giorno quando non cambia nulla, 4 quando cambiano entrambe e la domenica, quando si riscaricano da capo.
 
-Perché queste due e non altre: [host.md](host.md) (in inglese).
+Nei README di ESET 15 file di queste liste sono detti puliti o legittimi (VLC, ProcDump, plink, un componente di Office, stub di antivirus, un driver…): il codice li esclude per SHA-256 (verificati sul commit `8921a81`).
+
+Perché queste due e non altre: [host.it.md](host.it.md).
 
 ## Brew (locale)
 

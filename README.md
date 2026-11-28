@@ -115,24 +115,24 @@ After the vulnerability check, `vulnwatch host` looks at the machine and at the 
 The first report is the baseline; from the second day you see the differences. One entry looks like this:
 
 ```markdown
-- **serious** · agent hook · `aa274b183516`
+- **serious** · agent hook · `aa274b183516` · new
   - Name: [untrusted text] `PostToolUse`
-  - Where: `/Users/you/Code/app/.claude/settings.json` · lines 7
+  - Where: [untrusted text] `/Users/you/Code/app/.claude/settings.json` · lines 7
   - Why: downloads code and runs it (curl piped to a shell)
 ```
 
-A report never holds the content of a file: only where, which line and which kind of pattern. Credential files are counted, never opened.
+A report never holds the content of a file: only names, where, which line and which kind of pattern. Files with the name of a credential are counted and their text is never read (an executable with such a name is hashed like any program).
 
-**What it does not see.** It is not an antivirus and it does not ask for Full Disk Access, so it cannot read which apps may record the screen or the keyboard, nor the Login Items database. It cannot read what only root can, it never enters Documents, Desktop, Downloads, iCloud, Mail, Messages or Photos, and it does not know malware that is missing from the lists or injection written in words it does not expect. Every report says what could not be examined, and never calls it clean. The full list is in [docs/host.md](docs/host.md).
+**What it does not see.** It is not an antivirus and it does not ask for Full Disk Access, so it cannot read which apps may record the screen or the keyboard, nor the Login Items database. It cannot read what only root can, it never enters Documents, Desktop, Downloads, iCloud, Mail, Messages or Photos, and it does not know malware that is missing from the lists or injection and commands disguised in ways it does not expect. Its baseline, lists and quarantine are in your own folder, where a program running as you could change them: the report's head has the numbers to notice it. Every report says what could not be examined, and never calls it clean. The full list, disguises included, is in [docs/host.md](docs/host.md).
 
-**Quarantine is off.** If you set `"host": {"quarantine": true}` in `config/config.json` and reinstall, vulnwatch moves **known malware only**: a file whose hash is in a list of malware samples, or an npm package with the exact name and version of a live MAL record. It is one move to `quarantine/<date>/`, without permissions, never a deletion, never a file of Apple's, never a suspicion. `vulnwatch restore <id>` puts it back as it was.
+**Quarantine is off.** If you set `"host": {"quarantine": true}` in `config/config.json` and reinstall, vulnwatch moves **known malware only**: a file whose hash has been in a list of malware samples for two days and that is not a Windows program, or an npm package with the exact name and version of a live MAL record that npm's lockfile says came from the public registry. In doubt it reports. It is one move to `quarantine/<date>/`, without permissions, at most ten in a day, never a deletion, never a file signed by Apple, never a suspicion. `vulnwatch restore <id>` puts it back as it was.
 
-For a malicious npm package, what moves is its folder inside `node_modules`. The rest stays to you: take its name out of `package.json` and the lockfile, or the next install brings it back; and treat the secrets its install script could read as stolen. Python packages are reported only. Details in [docs/host.md](docs/host.md#quarantine).
+For a malicious npm package, what moves is its folder inside `node_modules`, with what is nested in it. The rest stays to you: take its name out of `package.json` and the lockfile, or the next install brings it back; and treat the secrets its install script could read as stolen. Python packages are reported only. Details in [docs/host.md](docs/host.md#quarantine).
 
-**Your own agent folders.** Besides the well known ones (`~/.claude`, `~/.claude.json` and similar, and those inside your projects), add yours:
+**Your own agent folders.** vulnwatch knows `~/.claude`, `~/.claude.json`, `~/.grok`, `~/.gemini`, `~/.cursor`, `~/.agents`, `~/.config/claude`, `~/.config/opencode`, `~/.windsurf` and the same folders inside your projects. Any other agent has to be named, with its own folder, its projects' folders and its scripts ([what is read in each](docs/host.md#where-your-agents-are)):
 
 ```json
-"host": {"agent_paths": ["~/work/my-agents/*", "~/work/agent-hooks"]}
+"host": {"agent_paths": ["~/.my-agent", "~/work/my-agents/*", "~/Code/*/.my-agent", "~/work/agent-hooks"]}
 ```
 
 ## How it compares
@@ -237,9 +237,11 @@ sudo ./install.sh --uninstall           # removes the code, the job and the comm
 sudo ./install.sh --uninstall --purge   # also deletes reports, state and logs (not while something is in quarantine)
 ```
 
+Without `--purge`, files in quarantine stay there, but the `restore` command goes: put them back first, or see [docs/host.md](docs/host.md#quarantine).
+
 ## What leaves your Mac
 
-- **To the sources** (cve.now, CISA, the CVE list on GitHub, OSV, two malware hash lists on GitHub): the same generic requests for everyone. These are the "latest critical entries" feed, the full KEV catalog, CVE records by id from the public change log, OSV's full exports, and the whole hash lists. Nothing about your software is ever in a URL, a header or a body.
+- **To the sources** (cve.now, CISA, the CVE list on GitHub, OSV, two malware hash lists on GitHub): the same generic requests for everyone. These are the "latest critical entries" feed, the full KEV catalog, CVE records by id from the public change log, OSV's full exports, and the whole hash lists (downloaded by a process of its own that has read nothing of the Mac yet). Nothing about your software is ever in a URL, a header or a body.
 - **To the official channels, during an audit only:**
   - `registry.npmjs.org` is asked for the metadata of the one npm package being audited, as `npm` itself fetches it.
   - `api.github.com` is asked for the commit history of the one Homebrew formula being audited (for the cooldown).
@@ -264,7 +266,7 @@ sudo ./install.sh --uninstall --purge   # also deletes reports, state and logs (
 
 ## Audit it yourself
 
-It is about 8,500 lines of standard-library Python (tests excluded), with no dependencies. Good places to start:
+It is about 9,900 lines of standard-library Python (tests excluded), with no dependencies. Good places to start:
 - `vulnwatch/runner.py`: the order of a run;
 - `vulnwatch/net.py`: the host allowlist and request log;
 - `vulnwatch/apply.py`: the fixed command templates;

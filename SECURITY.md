@@ -21,7 +21,7 @@ Please report it privately through GitHub: **Security → Report a vulnerability
 - A compromised Apple toolchain (`/usr/bin/python3`, `git`).
 - The correctness of upstream advisories and hash lists themselves (quarantine has its own limits, below).
 - Malware that can lie to macOS's own tools, and anything listed under "What it cannot see" in [docs/host.md](docs/host.md).
-- Someone editing the baseline or the quarantine folder while running as you: they are in your own folder.
+- Someone editing the baseline, the hash lists or the quarantine folder while running as you: they are in your own folder. They could hide a change, remove a hash, or add one to have a harmless file moved. The report's head carries the numbers (`integrity`) that let whoever receives it elsewhere notice.
 
 ## Invariants
 
@@ -53,16 +53,19 @@ These hold for every code path and are covered by tests (`tests/test_acceptance.
    - Every HTTP request vulnwatch makes, in `run` and in `apply`, goes to `requests-<date>.log`.
    - The tools it starts (`brew`, `npm`, Google's updater) make their own requests, which are not in that log.
 7. **I7. The check of this Mac reads, and reports only codes.**
-   - Credential files are never opened; file content, command lines, environment values and headers never reach a report, a log or the state.
-   - Regular files only, with size caps, without following a link at the last step, never in the folders that make macOS ask for permission.
-   - What could not be read is listed as not examined. It is never clean and never "gone".
-   - Names found on the Mac are untrusted text, marked and inert in the report, in Markdown and in JSON.
+   - The text of files with the name of a credential is never read; file content, command lines, environment values and headers never reach a report, a log or the state.
+   - Regular files only, with size caps, without following a link at the last step, never in the folders that make macOS ask for permission, whatever spelling leads to them.
+   - Each file is judged on its own: a broken one does not hide the others. What could not be read is listed as not examined; it is never clean and never "gone", and what was open stays open.
+   - Names and paths found on the Mac are untrusted text, marked in the report, in Markdown and in JSON; paths are exact, with deceiving characters written out.
 8. **I8. Quarantine moves only what is certain, and can always be undone.**
    - Off unless the owner turns it on, and never in `--dev`.
-   - Only a SHA-256 in a list of malware samples, or an exact npm name and version in a MAL record that is not withdrawn. Never a heuristic.
-   - Never a system folder, never anything Apple signed or whose signature cannot be told, never a link or a file with several names, never more than 10 files in one run.
-   - One atomic rename that cannot overwrite; what was moved is checked again by its descriptor and put back if it is not what matched. No copy, no deletion.
-   - `launchctl` gets a label only if it matches a strict pattern.
+   - Only a SHA-256 that has been in a list of malware samples for the cooldown and is not a Windows program, or an exact npm name and version in a MAL record that is not withdrawn and that npm's lockfile places on the public registry. Never a heuristic; in doubt, a report.
+   - Never a system folder, never anything Apple signed (App Store included) or whose signature cannot be told, never a link or a file with several names, never more than ten in a day over all the runs.
+   - Nothing moves unless it can be written to `actions.jsonl` first. One atomic rename that cannot overwrite; what was moved is checked again by its descriptor and put back if it is not what matched. No copy, no deletion.
+   - `launchctl` gets a label only if it matches a strict pattern and the running service was loaded from that very file; never Apple's labels or vulnwatch's own.
+9. **I9. The check of this Mac never costs a vulnerability check.**
+   - It runs after it, in a process of its own with a lock of its own.
+   - Every check has a deadline; the process is killed at its own, with everything it started.
 
 ## Audit checks before an upgrade
 
@@ -87,8 +90,9 @@ These hold for every code path and are covered by tests (`tests/test_acceptance.
 ## Malware hash lists
 
 - Downloaded whole from two GitHub repositories; each file must match the Git blob hash of its commit.
-- A malformed file or a list that shrinks suddenly is refused, and the previous copy stays in use.
-- A compromised list could name a harmless file. Quarantine is reversible, capped, and never touches Apple's files; indicators from the second list are reported only.
+- A new version is checked whole before it replaces the old one, in one transaction: a malformed file, a failed download or a loss of more than a tenth of the hashes leave the previous copy in use, and nothing that matched yesterday is called gone.
+- A list that changes here without a new version upstream raises an alarm; on Sundays the lists are downloaded again from scratch.
+- A compromised list could name a harmless file. New hashes wait for the cooldown, quarantine is reversible, capped, and never touches what Apple signed; indicators from the second list are reported only.
 
 ## Tamper check
 

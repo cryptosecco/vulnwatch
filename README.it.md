@@ -115,24 +115,24 @@ Dopo il controllo delle vulnerabilità, `vulnwatch host` guarda la macchina e l'
 Il primo report è la base; dal secondo giorno vedi le differenze. Una voce appare così:
 
 ```markdown
-- **grave** · hook di un agente · `aa274b183516`
+- **grave** · hook di un agente · `aa274b183516` · nuovo
   - Nome: [testo non fidato] `PostToolUse`
-  - Dove: `/Users/you/Code/app/.claude/settings.json` · righe 7
+  - Dove: [testo non fidato] `/Users/you/Code/app/.claude/settings.json` · righe 7
   - Perché: scarica codice e lo esegue (curl passato a una shell)
 ```
 
-Un report non contiene mai il contenuto di un file: solo dove, quale riga e che tipo di schema. I file di credenziali si contano, non si aprono.
+Un report non contiene mai il contenuto di un file: solo nomi, dove, quale riga e che tipo di schema. I file col nome di una credenziale si contano e il loro testo non si legge (di un eseguibile con un nome simile si calcola l'hash come per ogni programma).
 
-**Cosa non vede.** Non è un antivirus e non chiede l'accesso completo al disco, quindi non può leggere quali app registrano lo schermo o la tastiera, né il database degli Elementi login. Non legge ciò che legge solo root, non entra mai in Documenti, Scrivania, Download, iCloud, Mail, Messaggi o Foto, e non conosce il malware che manca dalle liste né l'injection scritta con parole che non si aspetta. Ogni report dice cosa non è stato esaminato, e non lo dà mai per pulito. L'elenco completo è in [docs/host.md](docs/host.md) (in inglese).
+**Cosa non vede.** Non è un antivirus e non chiede l'accesso completo al disco, quindi non può leggere quali app registrano lo schermo o la tastiera, né il database degli Elementi login. Non legge ciò che legge solo root, non entra mai in Documenti, Scrivania, Download, iCloud, Mail, Messaggi o Foto, e non conosce il malware che manca dalle liste né l'injection e i comandi travestiti in modi che non si aspetta. Base, liste e quarantena stanno nella tua cartella, dove un programma che gira col tuo utente potrebbe cambiarle: la testa del report ha i numeri per accorgersene. Ogni report dice cosa non è stato esaminato, e non lo dà mai per pulito. L'elenco completo, travestimenti compresi, è in [docs/host.it.md](docs/host.it.md).
 
-**La quarantena è spenta.** Se metti `"host": {"quarantine": true}` in `config/config.json` e reinstalli, vulnwatch sposta **solo il malware noto**: un file il cui hash è in una lista di campioni di malware, oppure un pacchetto npm con nome e versione esatti di un record MAL valido. È un solo spostamento in `quarantine/<data>/`, senza permessi: mai una cancellazione, mai un file di Apple, mai un sospetto. `vulnwatch restore <id>` lo rimette com'era.
+**La quarantena è spenta.** Se metti `"host": {"quarantine": true}` in `config/config.json` e reinstalli, vulnwatch sposta **solo il malware noto**: un file il cui hash è da due giorni in una lista di campioni di malware e che non è un programma per Windows, oppure un pacchetto npm con nome e versione esatti di un record MAL valido che il lockfile di npm dice venire dal registro pubblico. Nel dubbio riferisce. È un solo spostamento in `quarantine/<data>/`, senza permessi, al massimo dieci al giorno: mai una cancellazione, mai un file firmato da Apple, mai un sospetto. `vulnwatch restore <id>` lo rimette com'era.
 
-Per un pacchetto npm malevolo si sposta la sua cartella dentro `node_modules`. Il resto tocca a te: togli il suo nome da `package.json` e dal lockfile, o la prossima installazione lo riporta; e considera rubati i segreti che il suo script di installazione poteva leggere. I pacchetti Python vengono solo riferiti. I dettagli sono in [docs/host.md](docs/host.md#quarantine).
+Per un pacchetto npm malevolo si sposta la sua cartella dentro `node_modules`, con ciò che vi è annidato. Il resto tocca a te: togli il suo nome da `package.json` e dal lockfile, o la prossima installazione lo riporta; e considera rubati i segreti che il suo script di installazione poteva leggere. I pacchetti Python vengono solo riferiti. I dettagli sono in [docs/host.it.md](docs/host.it.md#quarantena).
 
-**Le cartelle dei tuoi agenti.** Oltre a quelle note (`~/.claude`, `~/.claude.json` e simili, e quelle dentro i progetti), aggiungi le tue:
+**Le cartelle dei tuoi agenti.** vulnwatch conosce `~/.claude`, `~/.claude.json`, `~/.grok`, `~/.gemini`, `~/.cursor`, `~/.agents`, `~/.config/claude`, `~/.config/opencode`, `~/.windsurf` e le stesse cartelle dentro i progetti. Ogni altro agente va nominato, con la sua cartella, quelle nei progetti e i suoi script ([cosa si legge in ciascuna](docs/host.it.md#dove-sono-i-tuoi-agenti)):
 
 ```json
-"host": {"agent_paths": ["~/work/my-agents/*", "~/work/agent-hooks"]}
+"host": {"agent_paths": ["~/.my-agent", "~/work/my-agents/*", "~/Code/*/.my-agent", "~/work/agent-hooks"]}
 ```
 
 ## Rispetto ad altri strumenti
@@ -237,9 +237,11 @@ sudo ./install.sh --uninstall           # toglie codice, job e comando; tiene re
 sudo ./install.sh --uninstall --purge   # cancella anche report, stato e log (non finché c'è qualcosa in quarantena)
 ```
 
+Senza `--purge`, i file in quarantena restano lì, ma il comando `restore` sparisce: rimettili prima, oppure vedi [docs/host.it.md](docs/host.it.md#quarantena).
+
 ## Cosa esce dal tuo Mac
 
-- **Verso le fonti** (cve.now, CISA, l'elenco CVE su GitHub, OSV, due liste di hash di malware su GitHub) partono le stesse richieste generiche per tutti: il feed delle voci critiche recenti, il catalogo KEV completo, i record CVE per id presi dal registro pubblico delle modifiche, gli export completi di OSV, le liste di hash intere. Niente del tuo software compare mai in un URL, in un header o nel corpo di una richiesta.
+- **Verso le fonti** (cve.now, CISA, l'elenco CVE su GitHub, OSV, due liste di hash di malware su GitHub) partono le stesse richieste generiche per tutti: il feed delle voci critiche recenti, il catalogo KEV completo, i record CVE per id presi dal registro pubblico delle modifiche, gli export completi di OSV, le liste di hash intere (scaricate da un processo a sé che del Mac non ha ancora letto nulla). Niente del tuo software compare mai in un URL, in un header o nel corpo di una richiesta.
 - **Verso i canali ufficiali, solo durante un audit:**
   - `registry.npmjs.org` riceve la richiesta dei metadati dell'unico pacchetto npm sotto audit, come li scarica `npm` stesso;
   - `api.github.com` riceve la richiesta della storia dei commit dell'unica formula Homebrew sotto audit (per il cooldown);
@@ -264,7 +266,7 @@ sudo ./install.sh --uninstall --purge   # cancella anche report, stato e log (no
 
 ## Verificalo tu
 
-Sono circa 8.500 righe di Python con la sola libreria standard (test esclusi), senza dipendenze. Da dove partire:
+Sono circa 9.900 righe di Python con la sola libreria standard (test esclusi), senza dipendenze. Da dove partire:
 - `vulnwatch/runner.py`: l'ordine di un run;
 - `vulnwatch/net.py`: allowlist degli host e log delle richieste;
 - `vulnwatch/apply.py`: i template fissi dei comandi;
@@ -279,7 +281,7 @@ Test:
 /usr/bin/python3 -I -B -m unittest discover -s tests -t . -p 'test_*.py'
 ```
 
-Vedi anche [SECURITY.md](SECURITY.md), [docs/host.md](docs/host.md), [docs/configuration.md](docs/configuration.md) e [CONTRIBUTING.md](CONTRIBUTING.md) (in inglese).
+Vedi anche [SECURITY.md](SECURITY.md), [docs/host.it.md](docs/host.it.md), [docs/configuration.md](docs/configuration.md) e [CONTRIBUTING.md](CONTRIBUTING.md) (in inglese).
 
 ## Licenza
 
