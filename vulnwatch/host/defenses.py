@@ -77,8 +77,8 @@ def _updates(ctx: HostContext, r: CheckResult) -> None:
     _put(r, "xprotect_updates", "off" if off else "on", "", "high")
 
 
-def check(ctx: HostContext) -> CheckResult:
-    r = CheckResult(CHECK)
+def check(ctx: HostContext, r: Optional[CheckResult] = None) -> CheckResult:
+    r = CheckResult(CHECK) if r is None else r
     steps = [(c[0], lambda c=c: _command(ctx, r, *c)) for c in _COMMANDS]
     run_steps(r, steps + [("xprotect", lambda: _xprotect(ctx, r)), ("xprotect_updates", lambda: _updates(ctx, r))])
     return r

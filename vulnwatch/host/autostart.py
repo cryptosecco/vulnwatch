@@ -2,21 +2,24 @@
 import os
 import plistlib
 import re
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
-from .common import blind, on_disk, program_reasons, run_steps, worst_of
+from .commands import INTERPRETERS, Script, scripts, scripts_of
+from .common import blind, guarded, on_disk, program_reasons, run_steps, worst_of
 from .context import HostContext
-from .fs import ReadError, list_dir, read_bytes, read_text, resolve
+from .fs import ReadError, list_dir, read_bytes, read_text, real_path, resolve
 from .model import CheckResult, HostEntry
 from .patterns import scan
-from .redact import digest, redact, redact_argv
+from .redact import LOADER_VARS, digest, redact, redact_argv
+from .runs import Runs
+from .sign import system_path
 
 CHECK = "autostart"
 LAUNCHCTL = "/bin/launchctl"
-_INTERPRETERS = re.compile(r"^(?:(?:ba|z|da|k|c|tc|fi)?sh|python[0-9.]*|node|ruby|perl|osascript|php|env|bun|deno|open|nohup|caffeinate)$")
 _DISABLED = re.compile(r'^\s*"([^"]{1,200})" => (\w+)', re.MULTILINE)
 _SYSEXT = re.compile(r"^\S*\t\S*\t([A-Z0-9]{10})\t(\S+) \(([^)]*)\)[^\[]*\[([^\]]*)\]", re.MULTILINE)
 _KEXT = re.compile(r"\s([A-Za-z][\w-]*(?:\.[\w-]+)+) \([^)]*\)")
+_CRON = re.compile(r"^\s*(?:@\w+|(?:\S+\s+){4}\S+)\s+(.+)$")
 _PROFILE = re.compile(r"profileIdentifier:\s*(\S+)")
 _PLUGIN_DIRS = (("/Library/Security/SecurityAgentPlugins", "medium"), ("/Library/StartupItems", "medium"),
                 ("/Library/ScriptingAdditions", "medium"), ("~/Library/ScriptingAdditions", "medium"),
@@ -24,70 +27,79 @@ _PLUGIN_DIRS = (("/Library/Security/SecurityAgentPlugins", "medium"), ("/Library
                 ("/Library/DirectoryServices/PlugIns", "medium"))
 
 
-def _programs(doc: dict) -> Tuple[List[str], List[str]]:
+def _programs(ctx: HostContext, doc: dict) -> Tuple[List[str], List[Script]]:
     args = doc.get("ProgramArguments")
     args = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
     prog = doc.get("Program")
     if isinstance(prog, str):
         args = [prog] + args[1:] if args else [prog]
-    paths = [args[0]] if args and os.path.isabs(args[0]) else []
-    if args and _INTERPRETERS.match(os.path.basename(args[0])):
-        script = next((a for a in args[1:] if os.path.isabs(a)), None)
-        if script:
-            paths.append(script)
-    return args, paths
+    cwd = doc.get("WorkingDirectory")
+    found = scripts_of(args, {"HOME": ctx.home}, cwd if isinstance(cwd, str) and os.path.isabs(cwd) else "/")
+    if args and os.path.isabs(args[0]):
+        found = [Script(args[0], os.path.normpath(args[0]))] + found
+    return args, list(dict.fromkeys(found))
 
 
-def _launch_entry(ctx: HostContext, r: CheckResult, kind: str, path: str) -> HostEntry:
+def _names(value: object) -> List[str]:
+    return sorted(str(k) for k in value) if isinstance(value, (dict, list, tuple)) else []
+
+
+def _launch_entry(ctx: HostContext, r: CheckResult, runs: Runs, kind: str, path: str) -> None:
     reasons: List[Tuple[str, str]] = []
-    label, fp, programs = os.path.basename(path), "", []
+    label, fp = os.path.basename(path), ""
+    found: List[Script] = []
+    data = read_bytes(resolve(path, ctx.guard))
     try:
-        data = read_bytes(resolve(path, ctx.guard))
-        try:
-            doc = plistlib.loads(data)
-        except Exception:  # noqa: BLE001 - plistlib raises many things on hostile input
-            doc = None
-        if not isinstance(doc, dict):
-            reasons.append(("unreadable_plist", "medium"))
-            fp = digest(data.hex())
-            doc = {}
-        else:
-            label = doc.get("Label") if isinstance(doc.get("Label"), str) else label
-            args, programs = _programs(doc)
-            env = doc.get("EnvironmentVariables")
-            env = sorted(str(k) for k in env) if isinstance(env, dict) else []
-            if any(k.startswith("DYLD_") for k in env):
-                reasons.append(("dyld", "high"))
-            reasons += [(h.code, h.severity) for h in scan(" ".join(args), "exec")]
-            fp = digest(label, *redact_argv(args), "|", *env, "|", doc.get("RunAtLoad"), bool(doc.get("KeepAlive")),
-                        doc.get("StartInterval"), sorted(map(str, doc.get("WatchPaths") or [])))
-            ctx.candidate(path, kind)
-    except ReadError as e:
-        reasons.append(("unread_" + e.reason, "low"))
+        doc = plistlib.loads(data)
+    except Exception:  # noqa: BLE001 - plistlib raises many things on hostile input
+        doc = None
+    if not isinstance(doc, dict):
+        reasons.append(("unreadable_plist", "medium"))
+        fp = digest(data.hex())
+        doc = {}
+    else:
+        label = doc.get("Label") if isinstance(doc.get("Label"), str) else label
+        args, found = _programs(ctx, doc)
+        env = _names(doc.get("EnvironmentVariables"))
+        if any(k.startswith("DYLD_") for k in env):
+            reasons.append(("dyld", "high"))
+        if any(LOADER_VARS.match(k) for k in env):
+            reasons.append(("env_redirect", "medium"))
+        reasons += [(h.code, h.severity) for h in scan(" ".join(args), "exec")]
+        fp = digest(label, *redact_argv(args), "|", *env, "|", doc.get("RunAtLoad"), bool(doc.get("KeepAlive")),
+                    str(doc.get("StartInterval"))[:40], _names(doc.get("WatchPaths")))
+        ctx.candidate(path, kind)
     reals = []
-    for p in programs:
-        real = os.path.realpath(p)
+    for s in found:
+        if s.path is None:
+            reasons.append(("unresolved_script", "medium"))
+            r.unseen.append((kind, path, "unresolved"))
+            continue
+        real = real_path(s.path)
+        if real in reals:
+            continue
         reals.append(real)
         if not on_disk(ctx, r, kind, real):
             reasons.append(("missing_program", "low"))
             continue
         reasons += program_reasons(ctx, real)
         ctx.candidate(real, kind)
+        if not ctx.guard.blocked(real):
+            reasons += runs.one("autorun", real, judged=True)
     if label.startswith("com.apple.") or os.path.basename(path).startswith("com.apple."):
         if not (len(reals) == 1 and not ctx.guard.blocked(reals[0]) and os.path.exists(reals[0]) and ctx.signer.is_apple(reals[0])
-                and not _INTERPRETERS.match(os.path.basename(reals[0]))):
+                and not INTERPRETERS.match(os.path.basename(reals[0]))):
             reasons.append(("apple_name", "high"))
     if os.path.basename(path).startswith("."):
         reasons.append(("hidden_file", "medium"))
-    for real in reals:
+    for real in reals or [""]:
         ctx.agents.append((path, label, real))
-    if not reals:
-        ctx.agents.append((path, label, ""))
-    return HostEntry(CHECK, kind, ctx.show(path), worst_of(s for _, s in reasons), label, path, fp,
-                     tuple(dict.fromkeys(r for r, _ in reasons)))
+    r.entries.append(HostEntry(CHECK, kind, ctx.show(path), worst_of(s for _, s in reasons), label, path, fp,
+                               tuple(dict.fromkeys(x for x, _ in reasons))))
 
 
 def _launch(ctx: HostContext, r: CheckResult) -> None:
+    runs = Runs(ctx, r, CHECK)
     for d, kind in ((ctx.user("Library/LaunchAgents"), "launch_agent"), (ctx.sys("/Library/LaunchAgents"), "launch_agent"),
                     (ctx.sys("/Library/LaunchDaemons"), "launch_daemon")):
         try:
@@ -97,7 +109,13 @@ def _launch(ctx: HostContext, r: CheckResult) -> None:
                 r.unseen.append((kind, d, e.reason))
                 r.blind_kinds.add(kind)
             continue
-        r.entries += [_launch_entry(ctx, r, kind, e.path) for e in entries if e.name.endswith(".plist")]
+        for e in entries:
+            if e.name.lower().endswith(".plist"):
+                n = len(r.entries)
+                guarded(r, kind, e.path, _launch_entry, ctx, r, runs, kind, e.path)
+                if not any(x.kind == kind and x.path == e.path for x in r.entries[n:]):
+                    # It could not be read or judged: that alone is worth a look, and it stays in the baseline.
+                    r.entries.append(HostEntry(CHECK, kind, ctx.show(e.path), "medium", e.name, e.path, "", ("unread_plist",)))
 
 
 def _login_items(ctx: HostContext, r: CheckResult) -> None:
@@ -126,16 +144,30 @@ def _login_items(ctx: HostContext, r: CheckResult) -> None:
                               for i in items if not i.name.startswith(".")]
 
 
+def _cron_line(ctx: HostContext, r: CheckResult, runs: Runs, n: int, line: str) -> None:
+    reasons = [(h.code, h.severity) for h in scan(line, "exec")]
+    m = _CRON.match(line)
+    if m:
+        for s in scripts(m.group(1), {"HOME": ctx.home}, ctx.home):
+            if s.path is None:
+                reasons.append(("unresolved_script", "medium"))
+                r.unseen.append(("cron", "", "unresolved"))
+            elif not system_path(s.path, ctx.root):
+                reasons += program_reasons(ctx, real_path(s.path)) if on_disk(ctx, r, "cron", s.path) else []
+                reasons += runs.one("autorun", s.path, judged=True)
+    r.entries.append(HostEntry(CHECK, "cron", "user|" + digest(redact(line)), worst_of(s for _, s in reasons), "crontab", "", "",
+                               tuple(dict.fromkeys(x for x, _ in reasons)), (n,)))
+
+
 def _cron(ctx: HostContext, r: CheckResult) -> None:
+    runs = Runs(ctx, r, CHECK)
     out = ctx.run(["/usr/bin/crontab", "-l"], timeout=20)
     if out.returncode != 0 and "no crontab for" not in (out.stderr or ""):
         blind(r, "cron")
     elif out.returncode == 0:
         for n, line in enumerate((out.stdout or "").splitlines(), 1):
             if line.strip() and not line.lstrip().startswith("#"):
-                hits = scan(line, "exec")
-                r.entries.append(HostEntry(CHECK, "cron", "user|" + digest(redact(line)), worst_of(h.severity for h in hits),
-                                           "crontab", "", "", tuple(dict.fromkeys(h.code for h in hits)), (n,)))
+                guarded(r, "cron", "crontab", _cron_line, ctx, r, runs, n, line)
     for p in ("/etc/crontab", "/etc/periodic.conf", "/etc/periodic.conf.local", "/etc/rc.local", "/etc/launchd.conf"):
         p = ctx.sys(p)
         try:
@@ -221,8 +253,8 @@ def _plugins(ctx: HostContext, r: CheckResult) -> None:
             r.unseen.append(("login_hook", p, e.reason))
 
 
-def check(ctx: HostContext) -> CheckResult:
-    r = CheckResult(CHECK)
+def check(ctx: HostContext, r: Optional[CheckResult] = None) -> CheckResult:
+    r = CheckResult(CHECK) if r is None else r
     run_steps(r, [("launch_agent", lambda: _launch(ctx, r)), ("background_item", lambda: _login_items(ctx, r)),
                   ("cron", lambda: _cron(ctx, r)), ("profile", lambda: _profiles(ctx, r)),
                   ("system_extension", lambda: _extensions(ctx, r)), ("plugin", lambda: _plugins(ctx, r))])

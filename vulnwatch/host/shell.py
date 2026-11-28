@@ -1,14 +1,17 @@
 """Shell startup files, SSH keys that may log in, sudo rules, and the commands on the PATH."""
 import base64
 import binascii
+import glob
 import hashlib
 import os
 import re
 import stat as st
+from typing import Dict, Optional
 
-from .common import is_macho, run_steps, worst_of
+from .commands import expand
+from .common import guarded, is_macho, run_steps, worst_of
 from .context import SYSTEM_BIN_DIRS, HostContext
-from .fs import ReadError, list_dir, read_text, resolve
+from .fs import ReadError, exists, list_dir, read_text, real_path, resolve
 from .model import CheckResult, HostEntry
 from .patterns import scan
 from .redact import digest, fingerprint_text, redact
@@ -21,23 +24,47 @@ _SYSTEM_FILES = ("/etc/zshrc", "/etc/zprofile", "/etc/zshenv", "/etc/profile", "
 # Replacing one of these steals a password or everything typed after it.
 _SENSITIVE = {"sudo", "su", "ssh", "scp", "login", "passwd", "security", "codesign", "spctl", "curl", "git", "open", "osascript",
               "ls", "cat", "ps", "launchctl", "crontab"}
+_SOURCE = re.compile(r"(?:^|[;&|{(]|\bthen|\bdo)\s*(?:source|\.)\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|<>()]+))")
+_SET = re.compile(r"^\s*(?:export\s+|typeset\s+(?:-\w+\s+)?|local\s+)?([A-Za-z_]\w*)=(\S+|\"[^\"]*\"|'[^']*')\s*(?:#.*)?$")
+_SSH_INCLUDE = re.compile(r"^\s*Include[\s=]+(.+)$", re.IGNORECASE)
+_FILES = 60
+_DEPTH = 40
 _KEY = re.compile(r"(?:^|\s)((?:ssh|ecdsa|sk-ssh|sk-ecdsa)-[\w@.-]+)\s+([A-Za-z0-9+/=]{20,})")
 _SSH_EXEC = re.compile(r"^\s*(ProxyCommand|LocalCommand|KnownHostsCommand|Match\s+(?:\S+\s+)*?exec)\b[\s=]*(.*)$", re.IGNORECASE)
 
 
 def _startup(ctx: HostContext, r: CheckResult) -> None:
+    seen: set = set()
     for p in [ctx.user(f) for f in _USER_FILES] + [ctx.sys(f) for f in _SYSTEM_FILES]:
-        if not os.path.lexists(p):
-            continue
-        try:
-            text = read_text(resolve(p, ctx.guard))
-        except ReadError as e:
-            if e.reason != "missing":
-                r.unseen.append(("shell_file", p, e.reason))
-            continue
-        hits = scan(text, "exec")
-        r.entries.append(HostEntry(CHECK, "shell_file", ctx.show(p), worst_of(h.severity for h in hits), os.path.basename(p), p,
-                                   fingerprint_text(text), tuple(dict.fromkeys(h.code for h in hits)), tuple(h.line for h in hits)[:20]))
+        if guarded(r, "shell_file", p, exists, p):
+            guarded(r, "shell_file", p, _startup_file, ctx, r, p, seen, {"HOME": ctx.home, "ZDOTDIR": ctx.home}, 0)
+
+
+def _startup_file(ctx: HostContext, r: CheckResult, p: str, seen: set, variables: Dict[str, str], depth: int) -> None:
+    real = resolve(p, ctx.guard)
+    if real in seen:
+        return
+    if len(seen) >= _FILES or depth > _DEPTH:
+        r.unseen.append(("shell_file", p, "limit"))
+        return
+    seen.add(real)
+    text = read_text(real)
+    hits = scan(text, "exec")
+    r.entries.append(HostEntry(CHECK, "shell_file", ctx.show(p), worst_of(h.severity for h in hits), os.path.basename(p), p,
+                               fingerprint_text(text), tuple(dict.fromkeys(h.code for h in hits)), tuple(h.line for h in hits)[:20]))
+    for line in text.splitlines()[:5000]:
+        m = _SET.match(line)
+        if m:
+            value = expand(m.group(2).strip("\"'"), variables)
+            if value and os.path.isabs(value):
+                variables[m.group(1)] = value
+        elif not line.lstrip().startswith("#"):
+            for token in _SOURCE.findall(line):
+                target = expand(token[0] or token[1] or token[2], variables)
+                if target is None:
+                    r.unseen.append(("shell_file", p, "unresolved"))
+                elif os.path.isabs(target):
+                    guarded(r, "shell_file", target, _startup_file, ctx, r, target, seen, variables, depth + 1)
 
 
 def _key_fingerprint(blob: str) -> str:
@@ -49,36 +76,44 @@ def _key_fingerprint(blob: str) -> str:
 
 def _ssh(ctx: HostContext, r: CheckResult) -> None:
     for name in ("authorized_keys", "authorized_keys2", "rc"):
-        p = ctx.user(".ssh/" + name)
-        try:
-            text = read_text(resolve(p, ctx.guard))
-        except ReadError as e:
-            if e.reason != "missing":
-                r.unseen.append(("authorized_key", p, e.reason))
-            continue
-        if name == "rc":
-            hits = scan(text, "exec")
-            r.entries.append(HostEntry(CHECK, "shell_file", ctx.show(p), worst_of(["low"] + [h.severity for h in hits]), "rc", p,
-                                       fingerprint_text(text), tuple(dict.fromkeys(h.code for h in hits)), tuple(h.line for h in hits)))
-            continue
-        for n, line in enumerate(text.splitlines(), 1):
-            m = None if line.lstrip().startswith("#") else _KEY.search(line)
-            if m:
-                options = line[:m.start()].strip()
-                fp = _key_fingerprint(m.group(2))
-                # A key that may log in is always worth a look; with a forced command, more so.
-                r.entries.append(HostEntry(
-                    CHECK, "authorized_key", "%s|%s|%s" % (name, fp, digest(redact(options))),
-                    worst_of(["medium"] + [h.severity for h in scan(options, "exec")]), m.group(1), p, "",
-                    ("key_options",) if options else (), (n,), (("key", fp),)))
-    p = ctx.user(".ssh/config")
-    try:
-        text = read_text(resolve(p, ctx.guard))
-    except ReadError as e:
-        if e.reason != "missing":
-            r.unseen.append(("ssh_config", p, e.reason))
+        guarded(r, "authorized_key", ctx.user(".ssh/" + name), _ssh_file, ctx, r, name)
+    guarded(r, "ssh_config", ctx.user(".ssh/config"), _ssh_config, ctx, r, ctx.user(".ssh/config"), set())
+
+
+def _ssh_file(ctx: HostContext, r: CheckResult, name: str) -> None:
+    p = ctx.user(".ssh/" + name)
+    text = read_text(resolve(p, ctx.guard))
+    if name == "rc":
+        hits = scan(text, "exec")
+        r.entries.append(HostEntry(CHECK, "shell_file", ctx.show(p), worst_of(["low"] + [h.severity for h in hits]), "rc", p,
+                                   fingerprint_text(text), tuple(dict.fromkeys(h.code for h in hits)), tuple(h.line for h in hits)[:20]))
         return
     for n, line in enumerate(text.splitlines(), 1):
+        m = None if line.lstrip().startswith("#") else _KEY.search(line)
+        if m:
+            options = line[:m.start()].strip()
+            fp = _key_fingerprint(m.group(2))
+            # A key that may log in is always worth a look; with a forced command, more so.
+            r.entries.append(HostEntry(
+                CHECK, "authorized_key", "%s|%s|%s" % (name, fp, digest(redact(options))),
+                worst_of(["medium"] + [h.severity for h in scan(options, "exec")]), m.group(1), p, "",
+                ("key_options",) if options else (), (n,), (("key", fp),)))
+
+
+def _ssh_config(ctx: HostContext, r: CheckResult, p: str, seen: set) -> None:
+    real = resolve(p, ctx.guard)
+    if real in seen or len(seen) >= _FILES:
+        return
+    seen.add(real)
+    for n, line in enumerate(read_text(real).splitlines(), 1):
+        inc = _SSH_INCLUDE.match(line)
+        if inc:
+            for token in inc.group(1).split()[:50]:
+                target = expand(token.strip('"'), {"HOME": ctx.home})
+                if target:
+                    for f in sorted(glob.glob(os.path.join(ctx.user(".ssh"), target)))[:_FILES]:
+                        guarded(r, "ssh_config", f, _ssh_config, ctx, r, f, seen)
+            continue
         m = _SSH_EXEC.match(line)
         if m:
             word = "Match exec" if m.group(1).lower().startswith("match") else m.group(1)
@@ -125,7 +160,7 @@ def _commands(ctx: HostContext, r: CheckResult) -> None:
             if e.name.startswith("."):
                 continue
             try:
-                real = os.path.realpath(e.path)
+                real = real_path(e.path)
                 if ctx.guard.blocked(real):
                     r.unseen.append(("command", e.path, "protected"))
                     continue
@@ -146,8 +181,8 @@ def _commands(ctx: HostContext, r: CheckResult) -> None:
                                        digest(ctx.stable(real), is_macho(real)), tuple(x for x, _ in reasons)))
 
 
-def check(ctx: HostContext) -> CheckResult:
-    r = CheckResult(CHECK)
+def check(ctx: HostContext, r: Optional[CheckResult] = None) -> CheckResult:
+    r = CheckResult(CHECK) if r is None else r
     run_steps(r, [("shell_file", lambda: _startup(ctx, r)), ("authorized_key", lambda: _ssh(ctx, r)),
                   ("sudoers", lambda: _sudoers(ctx, r)), ("command", lambda: _commands(ctx, r))])
     return r

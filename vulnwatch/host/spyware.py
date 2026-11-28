@@ -1,5 +1,4 @@
 """Browser extensions and apps that can watch the screen, the keyboard, the microphone or the camera."""
-import json
 import os
 import plistlib
 import re
@@ -7,9 +6,9 @@ import sqlite3
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from ..sanitize import clean_text
-from .common import blind, on_disk, program_reasons, run_steps, worst_of
+from .common import blind, guarded, on_disk, program_reasons, run_steps, worst_of
 from .context import HostContext
-from .fs import ReadError, list_dir, read_bytes
+from .fs import ReadError, list_dir, loads, read_bytes, real_path
 from .model import CheckResult, HostEntry
 from .redact import digest, safe_url
 
@@ -18,6 +17,7 @@ _APP_SUPPORT = "Library/Application Support"
 _JSON_MAX = 40_000_000
 _SKIP_NAMES = re.compile(r"^(?:com\.apple\..*|AddressBook|CallHistory.*|MobileSync|Knowledge|CloudDocs|iCloud|FaceTime|vulnwatch)$")
 _EXT_ID = re.compile(r"^[a-p]{32}$")
+_VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,29}$")
 _STORES = ("https://clients2.google.com", "https://edge.microsoft.com", "https://extension-updates.opera.com",
            "https://go-updater.brave.com", "https://extensionupdater.brave.com")
 _BROAD = re.compile(r"^(?:<all_urls>|(?:\*|https?)://\*/.*)$")
@@ -40,8 +40,8 @@ def _strings(v) -> List[str]:
 
 def _json(path: str):
     try:
-        return json.loads(read_bytes(path, _JSON_MAX).decode("utf-8", "replace"))
-    except (ValueError, RecursionError) as e:
+        return loads(read_bytes(path, _JSON_MAX).decode("utf-8", "replace"))
+    except ValueError as e:
         raise ReadError("malformed") from e
 
 
@@ -147,31 +147,40 @@ def _profile(ctx: HostContext, r: CheckResult, browser: str, profile: str, path:
         if e.reason != "missing":
             r.unseen.append(("extension", ext_root, e.reason))
     for ext_id in sorted(set(settings) | set(on_disk)):
-        pref = settings.get(ext_id, {})
-        location = pref.get("location") if isinstance(pref.get("location"), int) else None
-        if location in _COMPONENT:
-            continue
-        folder = pref.get("path") if isinstance(pref.get("path"), str) else ""
-        folder = os.path.normpath(os.path.join(ext_root, folder)) if folder else (_newest(os.path.join(ext_root, ext_id)) or "")
-        manifest = {}
-        if folder and not ctx.guard.blocked(folder) and not ctx.guard.blocked(os.path.realpath(folder)):
-            try:
-                manifest = _manifest(folder)
-            except ReadError as e:
-                if e.reason != "missing":
-                    r.unseen.append(("extension", folder, e.reason))
-        elif folder:
-            r.unseen.append(("extension", folder, "protected"))
-        manifest = manifest or _dict(pref.get("manifest"))
-        if not manifest and not pref.get("state") and ext_id not in on_disk:
-            continue  # a leftover of a removed extension
-        perms = _permissions(manifest, pref)
-        update = manifest.get("update_url") if isinstance(manifest.get("update_url"), str) else ""
-        reasons = _reasons(perms, location, update, ext_id not in settings)
-        r.entries.append(HostEntry(
-            CHECK, "extension", "%s|%s|%s" % (browser, profile, ext_id), worst_of(s for _, s in reasons),
-            clean_text(_name(manifest, folder) or ext_id, 120), folder, digest(location, safe_url(update), *perms),
-            tuple(x for x, _ in reasons), detail=(("browser", browser), ("version", clean_text(manifest.get("version"), 30)))))
+        guarded(r, "extension", os.path.join(ext_root, ext_id), _extension, ctx, r, "%s|%s" % (browser, profile), ext_root, ext_id,
+                settings.get(ext_id), ext_id in on_disk)
+
+
+def _extension(ctx: HostContext, r: CheckResult, where: str, ext_root: str, ext_id: str, known: Optional[dict], on_disk: bool) -> None:
+    pref = known or {}
+    location = pref.get("location") if isinstance(pref.get("location"), int) else None
+    if location in _COMPONENT:
+        return
+    folder = pref.get("path") if isinstance(pref.get("path"), str) else ""
+    folder = os.path.normpath(os.path.join(ext_root, folder)) if folder else (_newest(os.path.join(ext_root, ext_id)) or "")
+    manifest = {}
+    if folder and not ctx.guard.blocked(folder) and not ctx.guard.blocked(real_path(folder)):
+        try:
+            manifest = _manifest(folder)
+        except ReadError as e:
+            if e.reason != "missing":
+                r.unseen.append(("extension", folder, e.reason))
+    elif folder:
+        r.unseen.append(("extension", folder, "protected"))
+    manifest = manifest or _dict(pref.get("manifest"))
+    if not manifest and not pref.get("state") and not on_disk:
+        return  # a leftover of a removed extension
+    perms = _permissions(manifest, pref)
+    update = manifest.get("update_url") if isinstance(manifest.get("update_url"), str) else ""
+    reasons = _reasons(perms, location, update, known is None)
+    r.entries.append(HostEntry(
+        CHECK, "extension", "%s|%s" % (where, ext_id), worst_of(s for _, s in reasons), clean_text(_name(manifest, folder) or ext_id, 120),
+        folder, digest(location, safe_url(update), *perms), tuple(x for x, _ in reasons),
+        detail=(("browser", where.split("|")[0]), ("version", _version(manifest.get("version"))))))
+
+
+def _version(v: object) -> str:
+    return v if isinstance(v, str) and _VERSION.match(v) else ""
 
 
 def _chromium(ctx: HostContext, r: CheckResult) -> None:
@@ -186,8 +195,8 @@ def _chromium(ctx: HostContext, r: CheckResult) -> None:
         for e in entries:
             if e.is_dir(follow_symlinks=False) and any(os.path.lexists(os.path.join(e.path, n))
                                                        for n in ("Secure Preferences", "Extensions")):
-                _profile(ctx, r, browser, e.name, e.path)
-        _native_hosts(ctx, r, os.path.join(data, "NativeMessagingHosts"))
+                guarded(r, "extension", e.path, _profile, ctx, r, browser, e.name, e.path)
+        guarded(r, "native_host", data, _native_hosts, ctx, r, os.path.join(data, "NativeMessagingHosts"))
 
 
 def _native_hosts(ctx: HostContext, r: CheckResult, d: str) -> None:
@@ -202,7 +211,7 @@ def _native_hosts(ctx: HostContext, r: CheckResult, d: str) -> None:
         prog = ""
         try:
             prog = _dict(_json(e.path)).get("path")
-            prog = os.path.realpath(prog) if isinstance(prog, str) and os.path.isabs(prog) else ""
+            prog = real_path(prog) if isinstance(prog, str) and os.path.isabs(prog) else ""
             if prog and on_disk(ctx, r, "native_host", prog):
                 reasons = program_reasons(ctx, prog)
                 ctx.candidate(prog, "native_host")
@@ -231,28 +240,31 @@ def _firefox(ctx: HostContext, r: CheckResult) -> None:
                 r.unseen.append(("extension", p, e.reason))
             continue
         for a in addons if isinstance(addons, list) else []:
-            a = _dict(a)
-            if a.get("type") != "extension" or not str(a.get("location", "")).startswith("app-profile"):
-                continue
-            up = _dict(a.get("userPermissions"))
-            perms = sorted(set(_strings(up.get("permissions")) + _strings(up.get("origins"))))
-            src = a.get("sourceURI") if isinstance(a.get("sourceURI"), str) else ""
-            signed = a.get("signedState") if isinstance(a.get("signedState"), int) else 0
-            reasons = []
-            if signed <= 0:
-                reasons.append(("ext_unsigned", "medium"))
-            off = signed <= 0 or (src and safe_url(src) != "https://addons.mozilla.org")
-            if src and safe_url(src) != "https://addons.mozilla.org":
-                reasons.append(("ext_not_store", "low"))
-            if any(_BROAD.match(x) for x in perms):
-                reasons.append(("ext_broad", "high" if off else "low"))
-            if _POWERFUL & set(perms):
-                reasons.append(("ext_powerful", "info"))
-            name = _dict(a.get("defaultLocale")).get("name")
-            r.entries.append(HostEntry(
-                CHECK, "extension", "Firefox|%s|%s" % (prof.name, a.get("id")), worst_of(s for _, s in reasons),
-                clean_text(name if isinstance(name, str) else a.get("id"), 120), p, digest(signed, safe_url(src), *perms),
-                tuple(x for x, _ in reasons), detail=(("browser", "Firefox"), ("version", clean_text(a.get("version"), 30)))))
+            guarded(r, "extension", p, _addon, r, prof.name, p, _dict(a))
+
+
+def _addon(r: CheckResult, profile: str, path: str, a: dict) -> None:
+    if a.get("type") != "extension" or not str(a.get("location", "")).startswith("app-profile"):
+        return
+    up = _dict(a.get("userPermissions"))
+    perms = sorted(set(_strings(up.get("permissions")) + _strings(up.get("origins"))))
+    src = a.get("sourceURI") if isinstance(a.get("sourceURI"), str) else ""
+    signed = a.get("signedState") if isinstance(a.get("signedState"), int) else 0
+    elsewhere = bool(src) and safe_url(src) != "https://addons.mozilla.org"
+    reasons = []
+    if signed <= 0:
+        reasons.append(("ext_unsigned", "medium"))
+    if elsewhere:
+        reasons.append(("ext_not_store", "low"))
+    if any(_BROAD.match(x) for x in perms):
+        reasons.append(("ext_broad", "high" if signed <= 0 or elsewhere else "low"))
+    if _POWERFUL & set(perms):
+        reasons.append(("ext_powerful", "info"))
+    name, ext_id = _dict(a.get("defaultLocale")).get("name"), a.get("id") if isinstance(a.get("id"), str) else "?"
+    r.entries.append(HostEntry(
+        CHECK, "extension", "Firefox|%s|%s" % (profile, ext_id), worst_of(s for _, s in reasons),
+        clean_text(name if isinstance(name, str) else ext_id, 120), path, digest(signed, safe_url(src), *perms),
+        tuple(x for x, _ in reasons), detail=(("browser", "Firefox"), ("version", _version(a.get("version"))))))
 
 
 def _safari(ctx: HostContext, r: CheckResult) -> None:
@@ -310,8 +322,8 @@ def _declared(ctx: HostContext, r: CheckResult) -> None:
                                            app.path, digest(*caps), detail=(("can_ask", ", ".join(caps)),)))
 
 
-def check(ctx: HostContext) -> CheckResult:
-    r = CheckResult(CHECK)
+def check(ctx: HostContext, r: Optional[CheckResult] = None) -> CheckResult:
+    r = CheckResult(CHECK) if r is None else r
     run_steps(r, [("extension", lambda: _chromium(ctx, r)), ("extension", lambda: _firefox(ctx, r)),
                   ("extension", lambda: _safari(ctx, r)), ("privacy_grant", lambda: _tcc(ctx, r)),
                   ("privacy_declared", lambda: _declared(ctx, r))])

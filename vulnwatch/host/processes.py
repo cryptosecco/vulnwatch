@@ -2,10 +2,11 @@
 import ipaddress
 import os
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from .common import blind, on_disk, program_reasons, run_steps, worst_of
+from .common import blind, guarded, on_disk, program_reasons, run_steps, worst_of
 from .context import HostContext
+from .fs import canonical
 from .model import CheckResult, HostEntry
 from .redact import digest
 from .sign import system_path
@@ -42,26 +43,29 @@ def _processes(ctx: HostContext, r: CheckResult, paths: Dict[int, str], reasons:
         if not p.path:
             nopath += 1
             continue
-        paths[p.pid] = p.path
-        if p.path in reasons:
-            continue
-        if system_path(p.path, ctx.root):
-            reasons[p.path] = []
-            continue
-        if not on_disk(ctx, r, "process", p.path):
-            found = [("missing_program", "low")]
-            place = ctx.suspicious_place(p.path)
-            if place in ("temp", "downloads", "shared"):
-                found.append(("place_" + place, "high"))
-        else:
-            found = program_reasons(ctx, p.path, always_sign=True)
-            ctx.candidate(p.path, "process")
-        reasons[p.path] = found
-        if found:
-            r.entries.append(HostEntry(CHECK, "process", ctx.stable(p.path), worst_of(s for _, s in found), os.path.basename(p.path),
-                                       p.path, digest(*sorted(x for x, _ in found)), tuple(x for x, _ in found)))
+        path = canonical(p.path)
+        paths[p.pid] = path
+        if path not in reasons:
+            reasons[path] = []
+            if not system_path(path, ctx.root):
+                guarded(r, "process", path, _process, ctx, r, path, reasons)
     if nopath:
         r.unseen.append(("process", "", "no_path"))
+
+
+def _process(ctx: HostContext, r: CheckResult, path: str, reasons: Dict[str, List[Tuple[str, str]]]) -> None:
+    if not on_disk(ctx, r, "process", path):
+        found = [("missing_program", "low")]
+        place = ctx.suspicious_place(path)
+        if place in ("temp", "downloads", "shared"):
+            found.append(("place_" + place, "high"))
+    else:
+        found = program_reasons(ctx, path, always_sign=True)
+        ctx.candidate(path, "process")
+    reasons[path] = found
+    if found:
+        r.entries.append(HostEntry(CHECK, "process", ctx.stable(path), worst_of(s for _, s in found), os.path.basename(path),
+                                   path, digest(*sorted(x for x, _ in found)), tuple(x for x, _ in found)))
 
 
 def _sockets(ctx: HostContext, r: CheckResult, kind: str, state: str) -> List[Tuple[int, str, str]]:
@@ -128,8 +132,8 @@ def _connections(ctx: HostContext, r: CheckResult, paths, reasons) -> None:
 _DOC = re.compile(r"^(?:192\.0\.2|198\.51\.100|203\.0\.113)\.\d+$")
 
 
-def check(ctx: HostContext) -> CheckResult:
-    r = CheckResult(CHECK)
+def check(ctx: HostContext, r: Optional[CheckResult] = None) -> CheckResult:
+    r = CheckResult(CHECK) if r is None else r
     paths: Dict[int, str] = {}
     reasons: Dict[str, List[Tuple[str, str]]] = {}
     r.unseen.append(("other_users_sockets", "", "root_only"))

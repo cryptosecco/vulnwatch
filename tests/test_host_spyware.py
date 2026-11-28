@@ -3,6 +3,7 @@ import os
 import plistlib
 import sqlite3
 import unittest
+from unittest import mock
 
 from tests.host_helpers import FakeHost, by_kind, done
 from vulnwatch.host import spyware
@@ -110,6 +111,35 @@ class SpywareTest(unittest.TestCase):
         r = self.check()
         self.assertEqual(len(by_kind(r, "extension")), 1)
         self.assertTrue(any(w == "extension" for w, _, _ in r.unseen))
+
+    def test_one_strange_extension_does_not_hide_the_others(self):
+        bad = {"name": {"a": 1}, "version": [1], "update_url": 5, "permissions": 3, "content_scripts": [5, {"matches": 3}], "default_locale": ["x"]}
+        self.browser(exts=[(IDS[0], 1, self.ext()), (IDS[1], 1, self.ext(host_permissions=["<all_urls>"]))])
+        self.h.put(AS + "Google/Chrome/Default/Extensions/%s/9.0_0/manifest.json" % IDS[2], bad)
+        r = self.check()
+        self.assertEqual(len(by_kind(r, "extension")), 3)
+        real = spyware._reasons
+
+        def broken(perms, location, update, orphan):
+            if not perms or "<all_urls>" not in perms:
+                raise RuntimeError
+            return real(perms, location, update, orphan)
+        with mock.patch.object(spyware, "_reasons", broken):
+            r = self.check()
+        self.assertEqual([e.key[-32:] for e in by_kind(r, "extension")], [IDS[1]])
+        self.assertFalse(r.blind)
+        self.assertEqual(len([u for u in r.unseen if u[0] == "extension" and u[2] == "error"]), 2)
+
+    def test_version_is_a_version(self):
+        self.browser(exts=[(IDS[0], 1, self.ext(version="1 SEGRETO"))])
+        self.assertEqual(dict(by_kind(self.check(), "extension")[0].detail)["version"], "")
+
+    def test_firefox_with_strange_addons(self):
+        self.h.put(AS + "Firefox/Profiles/x/extensions.json", {"addons": [
+            5, None, {"type": "extension", "location": 5}, {"type": "extension", "location": "app-profile", "id": {"a": 1}, "userPermissions": [1],
+                                                            "signedState": "x", "defaultLocale": []},
+            {"id": "a@b", "type": "extension", "location": "app-profile", "signedState": 2}]})
+        self.assertIn("a@b", {e.name for e in by_kind(self.check(), "extension")})
 
     def test_firefox(self):
         self.h.put(AS + "Firefox/Profiles/x.default/extensions.json", {"addons": [
