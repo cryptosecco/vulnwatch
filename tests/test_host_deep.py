@@ -3,7 +3,7 @@ import os
 import plistlib
 import unittest
 
-from tests.host_helpers import CODESIGN, FakeHost, by_kind, done
+from tests.host_helpers import CODESIGN, OLD, FakeHost, by_kind, done
 from vulnwatch.host import deep
 
 BAD = b"#!/bin/sh\necho harmless test file\n"
@@ -12,7 +12,7 @@ BAD = b"#!/bin/sh\necho harmless test file\n"
 class DeepTest(unittest.TestCase):
     def setUp(self):
         self.h = FakeHost()
-        self.h.store.put_hash_file("eset", "c/samples.sha256", "a" * 40, [(hashlib.sha256(BAD).hexdigest(), "")], "x")
+        self.h.store.put_hash_file("eset", "c/samples.sha256", "a" * 40, [(hashlib.sha256(BAD).hexdigest(), "")], OLD)
 
     def tearDown(self):
         self.h.close()

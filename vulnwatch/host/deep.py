@@ -3,11 +3,11 @@ import os
 import plistlib
 import stat as st
 import time
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from .common import blind, run_steps
+from .common import blind, guarded, run_steps
 from .context import HostContext
-from .fs import ReadError, list_dir, read_bytes
+from .fs import ReadError, list_dir, read_bytes, real_path
 from .malware import compare
 from .model import CheckResult, HostEntry, Target
 from .sign import CODESIGN, system_path
@@ -29,10 +29,10 @@ def _executables(ctx: HostContext, r: CheckResult) -> List[str]:
                 r.unseen.append(("executable", d, e.reason))
             continue
         for e in entries:
-            real = os.path.realpath(e.path)
+            target = real_path(e.path)
             try:
-                if not ctx.guard.blocked(real) and st.S_ISREG(os.stat(real).st_mode) and os.stat(real).st_mode & 0o111:
-                    out.append(real)
+                if not ctx.guard.blocked(target) and st.S_ISREG(os.stat(target).st_mode) and os.stat(target).st_mode & 0o111:
+                    out.append(target)
             except OSError:
                 continue
     return list(dict.fromkeys(out))
@@ -52,7 +52,7 @@ def _apps(ctx: HostContext, r: CheckResult, deadline: float, mains: List[str]) -
             main = _main_executable(app.path)
             if main:
                 mains.append(main)
-            _signature(ctx, r, app.name, app.path)
+            guarded(r, "app_signature", app.path, _signature, ctx, r, app.name, app.path)
 
 
 def _main_executable(app: str) -> str:
@@ -63,7 +63,7 @@ def _main_executable(app: str) -> str:
         return ""
     if not isinstance(name, str) or not name or "/" in name:
         return ""
-    p = os.path.realpath(os.path.join(app, "Contents", "MacOS", name))
+    p = real_path(os.path.join(app, "Contents", "MacOS", name))
     return p if os.path.isfile(p) else ""
 
 
@@ -82,26 +82,28 @@ def _signature(ctx: HostContext, r: CheckResult, name: str, path: str) -> None:
                                ("sign_" + state,) if state in _SEVERITY else (), detail=(("team", sig.team),) if sig.team else ()))
 
 
-def check(ctx: HostContext) -> Tuple[CheckResult, List[Target]]:
-    r = CheckResult(CHECK)
+def check(ctx: HostContext, r: Optional[CheckResult] = None, targets: Optional[List[Target]] = None) -> Tuple[CheckResult, List[Target]]:
+    r = CheckResult(CHECK) if r is None else r
+    targets = [] if targets is None else targets
     known = ctx.store.known_hashes()
     deadline = time.monotonic() + BUDGET
-    targets: List[Target] = []
     mains: List[str] = []
 
     def executables() -> None:
         hashes: Dict[str, str] = {}
         paths = _executables(ctx, r)
-        targets.extend(compare(ctx, r, paths, known, hashes))
+        compare(ctx, r, paths, known, targets, hashes)
         # Apple's sealed folders are compared with the lists but not recorded: macOS updates change them all.
         r.entries.extend(HostEntry(CHECK, "executable", ctx.show(p), "info", os.path.basename(p), p, h[:16])
                          for p, h in hashes.items() if not system_path(p, ctx.root))
 
     def mains_step() -> None:
-        targets.extend(compare(ctx, r, list(dict.fromkeys(mains)), known))
+        compare(ctx, r, list(dict.fromkeys(mains)), known, targets)
 
     run_steps(r, [("executable", executables), ("app_signature", lambda: _apps(ctx, r, deadline, mains)), ("known_malware", mains_step)])
     if not known:
         r.unseen.append(("malware_lists", "", "no_lists"))
         r.blind_kinds.add("known_malware")
-    return r, list({t.path: t for t in targets}.values())
+    unique = {t.path: t for t in targets}
+    targets[:] = list(unique.values())
+    return r, targets

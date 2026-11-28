@@ -1,11 +1,12 @@
 """Public lists of malware hashes, downloaded whole from GitHub and compared locally (docs/host.md says why these two).
 
-Every file is checked against the Git blob hash of the commit it belongs to; a list that shrinks suddenly is refused.
+Every file is checked against the Git blob hash of the commit it belongs to. A new version is checked whole, in memory,
+and replaces the old one in a single transaction; one that loses too many hashes is not used.
 """
 import hashlib
 import re
 from datetime import datetime
-from typing import Dict, List, NamedTuple, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote
 
 from ..i18n import t
@@ -21,9 +22,23 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _FILE_MAX = 5_000_000
 _TREE_MAX = 30_000_000
 _FILES_MAX = 2000
+_TOTAL_MAX = 30_000_000
 _MAX_FAILURES = 5
+_KEEP = 0.9  # a version that loses more than a tenth of the hashes is not used
 # Hashes that match files anyone has: the empty file and a lone newline.
 _HARMLESS = {hashlib.sha256(b).hexdigest() for b in (b"", b"\n", b"\r\n", b"\0")}
+# Files that ESET's own notes call clean or legitimate (abused by malware, not malware): VLC, ProcDump, PuTTY's plink,
+# an Office component, antivirus stubs, installers' helpers, a driver. Checked on commit 8921a81.
+_NOT_MALWARE = {
+    "6a1f91b94bc6c7167967983a78aa1c8780decad66c278e3d7da5e8d4dbec4412", "20ae23a6793e58761a28949dec7e910ce6479ab9c2b7bcbd7a1bb4df1171c503",
+    "6bb5f3a7147660db416b838893c7d0734872ada9f7db68b1d019043a1cb89397", "64bc6cf6b6e9850cea2a36cabc88982b0b936dd7f0bc169a2f6dd2a5d1e86abf",
+    "02a81aea451cdfa2cd6668e3b814c4e50c6025e36b70ab972a8cc68aba5b3222", "f4c8369e4de1f12cc5a71eb5586b38fc78a9d8db2b189b8c25ef17a572d4d6b7",
+    "828e81aa16b2851561fff6d3127663ea2d1d68571f06cbd732fdf5672086924d", "023d722cbbdd04e3db77de7e6e3cfeabcef21ba5b2f04c3f3a33691801dd45eb",
+    "80a7ff01de553cb099452cb9fac5762caf96c0c3cd9c5ad229739da7f2a2ca72", "abbf9c57ad3068c8aafaf443297e9448e8657b6ac16e1a8bdde5ba87254708e1",
+    "c57fd715bcb6d5ece60745d036496ac37e0c13f14098776c9168c0381a01409f", "63cf1e1e7ea20a69f8a6b9d16468673b92cfe2560ad1012422ec3001a7e837cf",
+    "41128b82fa12379034b3c42bdecf8e3b435089f19a5d57726a2a784c25e9d91f", "dd5a6c162eff8103f6e06149faf1287feeb6dbbbb9bbca031145767fd69ce500",
+    "1215584b4fa69130799f6cf5efe467f380dc68b14ed2c76f63ca6b461ad57246",
+}
 
 Entries = List[Tuple[str, str]]
 
@@ -73,7 +88,7 @@ def _parse_commented(text: str) -> Entries:
 def _parse(source: Source, body: bytes) -> Entries:
     text = body.decode("utf-8", "replace")
     entries = _parse_plain(text) if source.certain else _parse_commented(text)
-    return [(h, note) for h, note in dict(entries).items() if h not in _HARMLESS]
+    return [(h, note) for h, note in dict(entries).items() if h not in _HARMLESS and h not in _NOT_MALWARE]
 
 
 def _git_blob(body: bytes) -> str:
@@ -84,6 +99,7 @@ def _wanted(source: Source, tree: dict) -> Dict[str, str]:
     if tree.get("truncated") is not False:
         raise ValueError(t("incomplete file list", "elenco dei file incompleto"))
     out: Dict[str, str] = {}
+    total = 0
     for x in as_list(tree.get("tree"), "tree"):
         x = as_dict(x, "tree")
         path = req_str(x.get("path"), "path")
@@ -93,62 +109,82 @@ def _wanted(source: Source, tree: dict) -> Dict[str, str]:
         if not isinstance(blob, str) or not _SHA1.match(blob) or not isinstance(size, int) or not 0 <= size <= _FILE_MAX:
             raise ValueError(t("invalid file entry", "voce di file non valida"))
         out[path] = blob
-    if not out or len(out) > _FILES_MAX:
-        raise ValueError(t("unexpected number of files: %d", "numero di file inatteso: %d") % len(out))
+        total += size
+    if not out or len(out) > _FILES_MAX or total > _TOTAL_MAX:
+        raise ValueError(t("unexpected number of files or size: %d, %d", "numero di file o dimensione inattesi: %d, %d") % (len(out), total))
     return out
 
 
-def _sync_one(s: Source, fetcher: Fetcher, store: Store, now: datetime, stats: SyncStats) -> None:
-    doc = as_dict(fetcher.get_json("%s%s/branches/%s" % (API, s.repo, s.branch), max_bytes=2_000_000), "branch")
-    stats.fetched += 1
-    commit = as_dict(doc.get("commit"), "commit").get("sha")
-    if not isinstance(commit, str) or not _SHA1.match(commit):
-        raise ValueError(t("invalid commit", "commit non valido"))
-    known = store.hash_files(s.name)
-    if known and store.get_cursor("malhash_commit_" + s.name) == commit:
-        store.set_cursor("malhash_ok_" + s.name, iso(now))
-        return
-    tree = as_dict(fetcher.get_json("%s%s/git/trees/%s?recursive=1" % (API, s.repo, commit), max_bytes=_TREE_MAX), "tree")
-    stats.fetched += 1
-    wanted = _wanted(s, tree)
-    if len(wanted) * 2 < len(known):
-        raise ValueError(t("the list shrank from %d to %d files: kept the old one",
-                           "la lista è scesa da %d a %d file: tengo quella vecchia") % (len(known), len(wanted)))
+def _snapshot(s: Source, fetcher: Fetcher, stats: SyncStats, commit: str, wanted: Dict[str, str], known: Dict[str, str],
+              old: Dict[str, Entries]) -> Optional[Dict[str, Tuple[str, Entries]]]:
+    """Every file of the new version, in memory: nothing is stored until all of it has been checked."""
+    out: Dict[str, Tuple[str, Entries]] = {}
     failures = 0
     for path, blob in sorted(wanted.items()):
         if known.get(path) == blob:
+            out[path] = (blob, old.get(path, []))
             continue
         try:
             body = fetcher.get("%s%s/%s/%s" % (RAW, s.repo, commit, quote(path)), max_bytes=_FILE_MAX)
             stats.fetched += 1
             if _git_blob(body) != blob:
                 raise ValueError(t("content does not match its Git hash", "il contenuto non corrisponde al suo hash Git"))
-            entries = _parse(s, body)
+            out[path] = (blob, _parse(s, body))
         except (FetchError, ValueError) as e:
             failures += 1
             stats.errors.append("%s %s: %s" % (s.name, clean_text(path, 80), e))
             if failures >= _MAX_FAILURES:
                 break
-            continue
-        store.put_hash_file(s.name, path, blob, entries, iso(now))
-        stats.stored += len(entries)
     if failures:
         stats.incomplete = True
+        return None
+    return out
+
+
+def _sync_one(s: Source, fetcher: Fetcher, store: Store, now: datetime, stats: SyncStats, fresh: bool) -> None:
+    doc = as_dict(fetcher.get_json("%s%s/branches/%s" % (API, s.repo, s.branch), max_bytes=2_000_000), "branch")
+    stats.fetched += 1
+    commit = as_dict(doc.get("commit"), "commit").get("sha")
+    if not isinstance(commit, str) or not _SHA1.match(commit):
+        raise ValueError(t("invalid commit", "commit non valido"))
+    now_ = _one_status(store, s)
+    # What is stored must be what was stored: otherwise it is downloaded again, whatever the commit says.
+    known = {} if fresh or now_["tampered"] else store.hash_files(s.name)
+    if known and now_["commit"] == commit:
+        store.set_cursor("malhash_ok_" + s.name, iso(now))
+        store.set_cursor("malhash_held_" + s.name, "")
         return
-    for path in set(known) - set(wanted):
-        store.drop_hash_file(s.name, path)
-    count = store.hash_count(s.name)
-    if count < s.min_hashes:
-        raise ValueError(t("only %d hashes", "solo %d hash") % count)
-    store.set_cursor("malhash_commit_" + s.name, commit)
-    store.set_cursor("malhash_ok_" + s.name, iso(now))
+    tree = as_dict(fetcher.get_json("%s%s/git/trees/%s?recursive=1" % (API, s.repo, commit), max_bytes=_TREE_MAX), "tree")
+    stats.fetched += 1
+    wanted = _wanted(s, tree)
+    files = _snapshot(s, fetcher, stats, commit, wanted, known, store.hash_entries(s.name))
+    if files is None:
+        return
+    count = len({h for _, entries in files.values() for h, _ in entries})
+    before = now_["expected"] or now_["count"]
+    if count < s.min_hashes or count < before * _KEEP:
+        # Emptied, cut down or replaced upstream: the copy in use stays, and the report says so.
+        store.set_cursor("malhash_held_" + s.name, iso(now))
+        raise ValueError(t("the new version has %d hashes instead of %d: not used, the previous copy stays",
+                           "la nuova versione ha %d hash invece di %d: non la uso, resta la copia precedente") % (count, before))
+    store.replace_hashes(s.name, files, iso(now), {
+        "malhash_commit_" + s.name: commit, "malhash_ok_" + s.name: iso(now), "malhash_held_" + s.name: "",
+        "malhash_count_" + s.name: str(count), "malhash_digest_" + s.name: digest_of(files)})
+    stats.stored += count
 
 
-def sync(fetcher: Fetcher, store: Store, now: datetime) -> SyncStats:
+def digest_of(files: Dict[str, Tuple[str, Entries]]) -> str:
+    """One number for a whole list: the same hashes in the same files, and nothing else."""
+    rows = sorted("%s %s" % (h, path) for path, (_, entries) in files.items() for h in dict(entries))
+    return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
+
+
+def sync(fetcher: Fetcher, store: Store, now: datetime, fresh: bool = False) -> SyncStats:
+    """`fresh`: download everything again, whatever the local copy says (on Sundays)."""
     stats = SyncStats("malhash")
     for s in SOURCES:
         try:
-            _sync_one(s, fetcher, store, now, stats)
+            _sync_one(s, fetcher, store, now, stats, fresh)
         except FetchError as e:
             stats.failed += 1
             stats.errors.append("%s: %s" % (s.name, e))
@@ -158,7 +194,18 @@ def sync(fetcher: Fetcher, store: Store, now: datetime) -> SyncStats:
     return stats
 
 
+def _one_status(store: Store, s: Source) -> dict:
+    files = {p: ("", e) for p, e in store.hash_entries(s.name).items()}
+    count, digest = store.hash_count(s.name), digest_of(files)
+    expected, recorded = store.get_cursor("malhash_count_" + s.name), store.get_cursor("malhash_digest_" + s.name)
+    return {"name": s.name, "url": "https://github.com/" + s.repo, "licence": s.licence, "certain": s.certain, "count": count,
+            "digest": digest[:16] if count else "", "commit": store.get_cursor("malhash_commit_" + s.name) or "",
+            "updated": store.get_cursor("malhash_ok_" + s.name) or "", "held": bool(store.get_cursor("malhash_held_" + s.name)),
+            "expected": int(expected) if expected and expected.isdigit() else 0,
+            # Changed here without a new version upstream, or emptied.
+            "tampered": recorded is not None and recorded != digest,
+            "empty": count == 0 and bool(files or store.hash_files(s.name))}
+
+
 def status(store: Store) -> List[dict]:
-    return [{"name": s.name, "url": "https://github.com/" + s.repo, "licence": s.licence, "certain": s.certain,
-             "count": store.hash_count(s.name), "commit": store.get_cursor("malhash_commit_" + s.name) or "",
-             "updated": store.get_cursor("malhash_ok_" + s.name) or ""} for s in SOURCES]
+    return [_one_status(store, s) for s in SOURCES]
