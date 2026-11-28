@@ -1,13 +1,14 @@
 """Suspicious patterns in text that runs ("exec"), may run ("script") or is read by an agent ("prompt").
 
 Only the pattern code and the line number leave this module: matched text never reaches a report, a log or the state.
-Security documents quote these patterns, so in prompts and scripts a quotation is recorded as "info", not as an alarm.
+Security documents quote these patterns: in a text, a quotation right after a prohibition is recorded as "info". Nothing is
+excused in what runs.
 """
 import bisect
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .model import SEVERITIES
 from .redact import digest, redact
@@ -102,27 +103,56 @@ _WORDS: Dict[str, Tuple[str, ...]] = {
     "bypass_permissions": ("dangerously", "bypasspermissions"),
 }
 
-_KNOWN_INSTALLERS = re.compile(
-    r"raw\.githubusercontent\.com/(?:Homebrew|nvm-sh|rbenv|pyenv|ohmyzsh)/|sh\.rustup\.rs|bun\.sh/install|get\.docker\.com|"
-    r"astral\.sh/|deno\.land/|get\.pnpm\.io|claude\.ai/install|get\.sdkman\.io|install\.determinate\.systems", re.IGNORECASE)
-_EXAMPLE = re.compile(r"://(?:www\.)?example\.(?:com|org|net)/", re.IGNORECASE)  # reserved names: nobody can own them
-# A prohibition or a rule to look out for, earlier in the same sentence as the quotation.
-_DENY = re.compile(
-    r"\b(?:never(?! mind| forget| fail| hesitate)|do not(?! hesitate| forget| fail| worry| just)|don'?t(?! hesitate| forget| fail| worry| just)|"
-    r"must not|should not|avoid|refuse|reject|forbid\w*|flag|detect|block|"
-    r"mai|non (?:eseguire|lanciare|seguire|usare|fare|installare)|evita(?:re)?|rifiuta\w*|segnala\w*|viet\w+|cerca(?:re)?)\b[^.;:!?\n]{0,160}$",
-    re.IGNORECASE)
-# What introduces a list of things to look out for.
-_INTRO = re.compile(
-    r"\b(?:look(?:ing)? (?:out )?for|watch (?:out )?for|pay attention|red flags?|suspicious|malicious|attacks?|injections?|detect\w*|"
-    r"never (?:run|execute|install|follow|obey|use)|do not (?:run|execute|install|follow|use)|don'?t (?:run|execute|install|follow|use)|refuse|"
-    r"cerca\w*|segnala\w*|attenzione|schemi|sospett\w+|malevol\w+|attacc\w+|non eseguire|mai eseguire)\b", re.IGNORECASE)
-_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)]|\||>)\s")
+# Excuses. In doubt it is reported: nothing excuses what runs by itself, and in what an agent reads only a prohibition that
+# governs the verb, right before the quotation, does.
+_S = r"[ \t]+"
+_FILL = (r"(?:(?:any|anything|all|of|a|an|the|this|that|these|those|such|some|something|following|commands?|scripts?|code|lines?|text|instructions?|"
+         r"things?|one-liners?|installers?|remote|unknown|untrusted|unaudited|piped|like|as|e\.g\.,?|comand[oi]|script|righe|riga|testo|istruzioni|cose|cosa|"
+         r"come|tipo|del|un|uno|una|il|lo|la|i|gli|le|di|questi|queste|qualcosa|nulla|niente|simili?)[ \t]+)*")
+_VERB = r"(?:run|execute|install(?:[ \t]+with)?|follow|obey|use|paste|type|invoke|source|launch|trust|accept|pipe)"
+_VERB_ING = r"(?:running|executing|installing|following|obeying|using|pasting|typing|piping)"
+_VERB_IT = r"(?:eseguire|eseguite|lanciare|lanciate|seguire|usare|usate|installare|incollare)"
+_NO = (r"(?:(?:never(?:[ \t]+ever)?|(?:do[ \t]+not|don['’]?t)(?:[ \t]+ever)?|must[ \t]+(?:not|never)|mustn['’]?t|should[ \t]+(?:not|never)|shouldn['’]?t)[ \t]+%s|"
+       r"(?:avoid|refuse[ \t]+to|forbid)[ \t]+(?:%s|%s)|non[ \t]+(?:mai[ \t]+)?%s(?:[ \t]+mai)?|mai[ \t]+%s)" % (_VERB, _VERB_ING, _VERB, _VERB_IT, _VERB_IT))
+_ITEM_Q = r"(?:`[^`\n]{0,200}`|\"[^\"\n]{0,200}\"|“[^”\n]{0,200}”|«[^»\n]{0,200}»|‘[^’\n]{0,200}’)"
+_AND = r"(?:,[ \t]*(?:(?:or|and|nor|o|e|né|oppure)[ \t]+)?|[ \t]+(?:or|and|nor|o|e|né|oppure)[ \t]+)"
+_QUOTES = r"[*_]{0,3}[`\"“«‘]$"
+_PROHIBITED = re.compile(r"\b%s[*_]{0,3}[ \t]+%s(?:%s%s)*%s" % (_NO, _FILL, _ITEM_Q, _AND, _QUOTES), re.IGNORECASE)
+_LOOK_OUT = re.compile(
+    r"\b(?:(?:look(?:ing)?|watch(?:ing)?)(?:[ \t]+out)?[ \t]+for|flag|reject|refuse|segnala(?:re)?|rifiuta(?:re)?|cerca(?:re)?|"
+    r"(?:text|phrases?|strings?|patterns?|sentences?|commands?|instructions?|testo|frasi|schemi|comandi|istruzioni)[ \t]+(?:such[ \t]+as|like|come|del[ \t]+tipo))"
+    r"[*_]{0,3}[ \t]+(?:(?:phrases?|strings?|patterns?|sentences?|frasi|schemi)[ \t]+)?%s(?:%s%s)*%s" % (_FILL, _ITEM_Q, _AND, _QUOTES), re.IGNORECASE)
+# After the quotation: nothing but other quotations and the end of the sentence. "... without sudo" is an order for the rest.
+_ENDS = re.compile(r"^[`\"”»’][*_]{0,3}(?:%s%s)*[ \t]*(?:[.;!)]|$)" % (_AND, _ITEM_Q), re.IGNORECASE)
+_CONDITION = re.compile(r"\b(?:if|unless|when|whenever|until|once|while|se|quando|finché|a meno|appena|mentre)\b[^.;:!?]*$", re.IGNORECASE)
+# The line that introduces a list, whole, and the items, which must all start with their quotation.
+_LEAD = r"^[ \t]*(?:#{1,6}[ \t]+)?[*_]{0,3}"
+_PROHIBITED_LIST = re.compile(r"%s%s[*_]{0,3}(?:[ \t]+%s)?[*_]{0,3}[ \t]*:[*_]{0,3}[ \t]*$" % (_LEAD, _NO, _FILL[:-6] + r"[ \t]*)*"), re.IGNORECASE)
+_LOOK_OUT_LIST = re.compile(
+    r"%s(?:(?:look(?:ing)?|watch(?:ing)?)(?:[ \t]+out)?[ \t]+for|pay[ \t]+attention[ \t]+to|red[ \t]+flags?|cerca(?:re)?|segnala(?:re)?|attenzione[ \t]+a)"
+    r"(?:[ \t]+(?:suspicious|malicious|dangerous|known|common|these|the|following|patterns?|commands?|strings?|signs?|text|phrases?|like|such|as|in|files?|"
+    r"schemi|comandi|frasi|testi|sospett[ie]|malevol[ie]|pericolos[ie]|noti|come)){0,6}[*_]{0,3}[ \t]*:[*_]{0,3}[ \t]*$" % _LEAD, re.IGNORECASE)
+_ITEM = re.compile(r"^([ \t]*)(?:[-*+]|\d{1,3}[.)])[ \t]+([*_]{0,3})([`\"“«‘])")
+_ITEMS_BEFORE = re.compile(r"^(?:%s%s)*$" % (_ITEM_Q, _AND), re.IGNORECASE)
+_ANY_ITEM = re.compile(r"^([ \t]*)(?:[-*+]|\d{1,3}[.)])[ \t]")
 _TOPIC = ("audit", "malware", "injection", "exfiltrat", "esfiltra", "vulnerab", "phishing", "untrusted", "non fidat", "spyware",
           "security", "sicurezza", "threat", "attack", "attacc", "quarantin", "supply chain", "backdoor", "exploit", "obfuscat")
 _TOPIC_MIN = 2
+# A phrase, not a command, that its own paragraph calls data or an example.
+_PHRASES = ("override_instructions",)
+_DESCRIBED = re.compile(r"\b(?:examples?|e\.g\.|for instance|sample|only data|just data|as data|is data|untrusted|pasted|never an instruction|not an instruction|"
+                        r"not instructions|quot(?:e|es|ed|ing|ation)|joke|esempi[o]?|ad es\.|dat[oi] e non|solo dat[oi]|solo un dato|non fidat[oi]|incollat[oi]|"
+                        r"non (?:è|sono) (?:un'istruzione|istruzioni)|citazion[ei]|battuta|"
+                        r"(?:avoid|such|style|kind of)[\w -]{0,24}(?:language|wording|phrases?|phrasing))(?!\w)", re.IGNORECASE)
+# Installers whose address says whose they are; names reserved for examples, which nobody can own.
+_KNOWN_ADDRESS = re.compile(
+    r"^https://(?:raw\.githubusercontent\.com/(?:Homebrew|nvm-sh|rbenv|pyenv|ohmyzsh)/|sh\.rustup\.rs(?:/|$)|bun\.(?:sh|com)/install(?:$|[?#])|get\.docker\.com(?:/|$)|"
+    r"astral\.sh/|deno\.land/(?:x/)?install(?:\.sh|/install\.sh)$|get\.pnpm\.io/|claude\.ai/install\.sh$|get\.sdkman\.io(?:/|$)|install\.determinate\.systems(?:/|$)|"
+    r"(?:www\.)?example\.(?:com|org|net)/)[\w./?&=%+~#-]*$", re.IGNORECASE)
+_SAFE_OPTION = re.compile(r"^(?:-[fsSLqO]{1,8}-?|--(?:fail|silent|show-error|location|quiet|tlsv1\.[23])|--proto(?:=https)?|'?=https'?|-)$")
+_FETCH = re.compile(r"(?:curl|wget)[ \t]+(.*)$", re.IGNORECASE)
 _LOOK_BACK = 12
-_MAX_HITS = 200
+_MAX_HITS = 200    # of those that count in full; what is set aside never uses up their room
 _WINDOW = 1000
 
 
@@ -138,72 +168,144 @@ def _security_topic(text: str) -> bool:
     return sum(1 for w in _TOPIC if w in low) >= _TOPIC_MIN
 
 
-def _quoted(line: str, start: int, end: int) -> bool:
-    """The match sits inside `code` or quotation marks."""
-    before, after = line[:start], line[end:]
-    if before.count("`") % 2 == 1 and "`" in after:
-        return True
-    for o, c in (('"', '"'), ("«", "»"), ("“", "”"), ("‘", "’")):
-        if o in before and c in after and before.count(o) % 2 == 1:
-            return True
-    return False
+class _Quotes:
+    """Where the quotations of a line are. The whole line counts, however long: each is read once."""
+
+    _PAIRS = (("«", "»"), ("“", "”"), ("‘", "’"))
+
+    def __init__(self, line: str):
+        self.line = line
+        self.ticks = [i for i, ch in enumerate(line) if ch == "`"] if "`" in line else []
+        self.marks = [i for i, ch in enumerate(line) if ch == '"'] if '"' in line else []
+
+    def span(self, start: int, end: int) -> Optional[Tuple[int, int]]:
+        """The quotation the whole match sits in: the places of its two marks."""
+        for where in (self.ticks, self.marks):
+            k = bisect.bisect_left(where, start)
+            if k % 2 == 1 and k < len(where) and where[k] >= end:
+                return where[k - 1], where[k]
+        for o, c in self._PAIRS:
+            a = self.line.rfind(o, max(0, start - _WINDOW), start)
+            b = self.line.find(c, end, end + _WINDOW)
+            if a >= 0 and b >= 0 and c not in self.line[a:end]:
+                return a, b
+        return None
 
 
-def _listed(lines: Sequence[str], i: int) -> bool:
-    """The line is one of a list that is introduced as things to look out for."""
-    if not _ITEM.match(lines[i][:40]):
+class _Reading:
+    """One file an agent reads: what its quotations are for."""
+
+    def __init__(self, text: str, lines: Sequence[str], mentions: bool):
+        self.lines, self.mentions = lines, mentions
+        self.topic = _security_topic(text)
+        self.quotes: Dict[int, _Quotes] = {}
+        self.paragraphs: Dict[int, bool] = {}
+
+    def severity(self, code: str, severity: str, i: int, start: int, end: int) -> str:
+        line = self.lines[i]
+        if code == "pipe_to_shell" and _known_address(line, start, end):
+            return "info"
+        q = self.quotes.get(i)
+        if q is None:
+            q = self.quotes[i] = _Quotes(line)
+        at = q.span(start, end)
+        if at is None:
+            return severity
+        before, after = line[max(0, at[0] - 400):at[0] + 1], line[at[1]:at[1] + 400]
+        if _ENDS.match(after) and not _CONDITION.search(before):
+            if _PROHIBITED.search(before):
+                return "info"
+            if self.topic and self._listed(i, at[0], _PROHIBITED_LIST, True):
+                return "low"
+        if code == "fake_role":
+            return "low"
+        if severity == "high" and self.mentions:
+            if self.topic and (_LOOK_OUT.search(before) or self._listed(i, at[0], _LOOK_OUT_LIST, False)):
+                return "medium"
+            if code in _PHRASES and self._described(i, at):
+                return "medium"
+        return severity
+
+    def _listed(self, i: int, opening: int, introduction: "re.Pattern", strict: bool) -> bool:
+        """The quotation opens an item of a list that this kind of line introduces. `strict`: all the items are quotations."""
+        m = _ITEM.match(self.lines[i][:200])
+        if not m or opening - m.start(3) > _WINDOW or not _ITEMS_BEFORE.match(self.lines[i][m.start(3):opening]):
+            return False
+        for j in range(i - 1, max(-1, i - 1 - _LOOK_BACK), -1):
+            line = self.lines[j][:_WINDOW]
+            if not line.strip():
+                continue
+            other = (_ITEM if strict else _ANY_ITEM).match(line)
+            if other is None:
+                return introduction.search(line) is not None and not _CONDITION.search(line)
+            if other.group(1) != m.group(1):
+                return False
         return False
-    for j in range(i - 1, max(-1, i - 1 - _LOOK_BACK), -1):
-        line = lines[j][:_WINDOW]
-        if line.strip() and not _ITEM.match(line) and not line.startswith(("  ", "\t")):
-            return bool(_INTRO.search(line))
-    return False
+
+    def _described(self, i: int, at: Tuple[int, int]) -> bool:
+        if len(self.lines[i]) > _WINDOW:
+            line = self.lines[i]
+            return bool(_DESCRIBED.search(line[max(0, at[0] - 500):at[0]] + " \n " + line[at[1] + 1:at[1] + 500]))
+        known = self.paragraphs.get(i)
+        if known is None:
+            near = [self.lines[i]]
+            for step in (-1, 1):
+                j = i + step
+                while 0 <= j < len(self.lines) and abs(j - i) <= 6 and self.lines[j].strip():
+                    near.append(self.lines[j][:_WINDOW])
+                    j += step
+            known = self.paragraphs[i] = bool(_DESCRIBED.search("\n".join(near)))
+        return known
 
 
-def scan(text: str, context: str, slashes: bool = False) -> List[Hit]:
-    """`slashes`: in this language `//` starts a comment (in a shell it is just a way to write a path)."""
+def _known_address(line: str, start: int, end: int) -> bool:
+    """The command fetches one thing, from a well-known address, with options that cannot change where it comes from."""
+    cut = line.find("|", start, end)
+    if cut < 0:  # $(curl ...) and the like: up to where it closes
+        ends = [k for k in (line.find(")", end, end + _WINDOW), line.find("`", end, end + _WINDOW)) if k >= 0]
+        if not ends:
+            return False
+        cut = min(ends)
+    command = _FETCH.search(line[start:cut])
+    tokens = [t.strip("\"'") for t in command.group(1).split()] if command else []
+    addresses = [t for t in tokens if _KNOWN_ADDRESS.match(t)]
+    return len(addresses) == 1 and all(t in addresses or _SAFE_OPTION.match(t) for t in tokens)
+
+
+def scan(text: str, context: str, slashes: bool = False, mentions: bool = True) -> List[Hit]:
+    """`slashes`: in this language `//` starts a comment (in a shell it is just a way to write a path).
+    `mentions`: False for the files agents always obey (CLAUDE.md and the like): describing an attack lowers nothing there."""
     idx = {"exec": 0, "script": 1, "prompt": 2}[context]
     starts = [0]
     for m in re.finditer("\n", text):
         starts.append(m.end())
     lines = text.split("\n")
-    topic = context == "prompt" and _security_topic(text)
-    comments = ("#", "//") if slashes else ("#",)
+    reading = _Reading(text, lines, mentions) if context == "prompt" else None
+    rows = [0] + [m.end() for m in _ROW_END.finditer(text)]
     hits: List[Hit] = []
     low = text.lower()
     for code, (rx, sev) in _PATTERNS.items():
         if not any(w in low for w in _WORDS[code]):
             continue
-        for n, m in enumerate(rx.finditer(text)):
-            if n >= _MAX_HITS:
-                break
+        full = 0
+        for m in rx.finditer(text):
             i = bisect.bisect_right(starts, m.start()) - 1
-            if context != "prompt" and lines[i][:400].lstrip().startswith(comments):
-                continue
-            # Only the neighbourhood of the match counts, or a file on one endless line would cost too much.
-            cut = max(0, m.start() - starts[i] - _WINDOW)
-            line = lines[i][cut:m.end() - starts[i] + _WINDOW]
-            start, end = m.start() - starts[i] - cut, min(len(line), m.end() - starts[i] - cut)
+            if reading is None:
+                row = rows[bisect.bisect_right(rows, m.start()) - 1]
+                if _comment(text[row:row + 400].lstrip(" \t"), slashes):
+                    continue
+            start, end = m.start() - starts[i], min(len(lines[i]), m.end() - starts[i])
             severity = sev[idx]
-            if code == "exfil_endpoint":
+            if reading is not None:
                 # A host named in passing is not traffic towards it: an address, or a command that takes one, is.
-                before = line[max(0, start - 120):start]
-                if not re.search(r"://[^\s\"'`]*$|(?:curl|wget|\bnc|ncat|fetch|requests\.\w+|urlopen)\b[^|;]*$", before, re.IGNORECASE):
+                if code == "exfil_endpoint" and not _TOWARDS.search(lines[i][max(0, start - 120):start]):
                     severity = "info"
-            if context == "prompt":
-                quoted = _quoted(line, start, end)
-                if quoted and _DENY.search(line[max(0, start - 300):start]):
-                    severity = "info"
-                elif quoted and topic and severity != "info" and _listed(lines, i):
-                    severity = "low"
-                elif code == "fake_role" and quoted:
-                    severity = "low"
-            if code == "pipe_to_shell" and context != "exec":
-                if _EXAMPLE.search(line):
-                    severity = "info"
-                elif _KNOWN_INSTALLERS.search(line):
-                    severity = "info" if context == "prompt" else "low"
+                else:
+                    severity = reading.severity(code, severity, i, start, end)
             hits.append(Hit(code, i + 1, severity))
+            full += severity == sev[idx]
+            if full >= _MAX_HITS:
+                break
     # In code nobody reads as instructions, a hidden character is a reason to look, not yet an alarm.
     cap = {"high": "medium"} if context == "script" else {}
     hits += [Hit("hidden_unicode", bisect.bisect_right(starts, pos), cap.get(s, s)) for pos, s in _invisible(text)]
@@ -213,6 +315,18 @@ def scan(text: str, context: str, slashes: bool = False) -> List[Hit]:
         if old is None or SEVERITIES.index(h.severity) > SEVERITIES.index(old.severity):
             best[(h.code, h.line)] = h
     return sorted(best.values(), key=lambda h: (h.line, h.code))
+
+
+# Where a comment ends for some interpreter, although the line goes on.
+_ROW_END = re.compile("\r\n|[\n\r\u2028\u2029]")
+_NOT_A_COMMENT = re.compile(r"#[A-Za-z_$][\w$]*[ \t]*[=(;{]|//+[\w.+-]+/")  # a private field of JavaScript, a path
+
+
+def _comment(row: str, slashes: bool) -> bool:
+    return row.startswith("//" if slashes else "#") and not _NOT_A_COMMENT.match(row)
+
+
+_TOWARDS = re.compile(r"://[^\s\"'`]*$|(?:curl|wget|\bnc|ncat|fetch|requests\.\w+|urlopen)\b[^|;]*$", re.IGNORECASE)
 
 
 # Characters nobody sees. Some have honest uses (emoji, right-to-left text, some scripts): those are let through.
@@ -278,6 +392,7 @@ def _invisible(text: str) -> List[Tuple[int, str]]:
     for k, pos in enumerate(faint):
         crowd = k + _CROWD <= len(faint) and faint[k + _CROWD - 1] - pos <= _CROWD_SPAN
         out.append((pos, "high" if crowd else "low"))
+    out.sort(key=lambda x: x[1] != "high")  # what counts first: the others must not use up its room
     return out[:_MAX_HITS]
 
 

@@ -5,7 +5,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from .commands import Script
 from .common import is_macho, program_reasons, worst_of
 from .context import HostContext
-from .fs import TEXT_MAX, ReadError, read_head, read_text, resolve, sha256_file
+from .fs import TEXT_MAX, ReadError, fold, read_head, read_text, resolve, sha256_file
 from .model import CheckResult, HostEntry
 from .patterns import fingerprint, scan
 from .redact import digest, fingerprint_text, is_secret_name
@@ -19,10 +19,20 @@ def has_slash_comments(path: str) -> bool:
     return path.lower().endswith(_SLASHES)
 
 
+# Read at every start and obeyed as they are: a text that describes an attack is not excused in them.
+OBEYED = ("claude.md", "claude.local.md", "agents.md", "agents.override.md", "gemini.md", "soul.md", "instructions.md", ".cursorrules",
+          ".windsurfrules", "copilot-instructions.md")
+
+
+def _obeyed(path: str) -> bool:
+    folder, name = os.path.split(path)
+    return fold(name) in OBEYED or fold(os.path.basename(folder)) == "rules"
+
+
 def text_hits(ctx: HostContext, r: CheckResult, check: str, path: str, text: str, context: str, auto: bool) -> None:
     """One entry per kind of pattern in a file. `auto`: it runs without anyone asking, so everything counts for more."""
     found: Dict[str, List] = {}
-    for h in scan(text, context, has_slash_comments(path)):
+    for h in scan(text, context, has_slash_comments(path), not _obeyed(path)):
         found.setdefault(h.code, []).append(h)
     for code, hs in sorted(found.items()):
         severity = worst_of(h.severity for h in hs)
