@@ -2,9 +2,11 @@
 never the folders that would make macOS ask for permission or download from iCloud."""
 import errno
 import hashlib
+import json
 import os
 import stat as st
-from typing import Iterator, List, Sequence, Tuple
+import unicodedata
+from typing import Dict, Iterator, List, Sequence, Tuple
 
 from .redact import is_secret_name
 
@@ -41,27 +43,125 @@ def under(path: str, parent: str) -> bool:
     return path == parent or path.startswith(parent + "/")
 
 
+def fold(path: str) -> str:
+    """Names as the disk compares them: capitals and accents written another way are the same file."""
+    return unicodedata.normalize("NFD", path).casefold()
+
+
+_DATA = "/System/Volumes/Data"
+_PATH_MAX = 4096
+
+
+def canonical(path: str) -> str:
+    """One spelling per file: everything on the data volume can also be reached through /System/Volumes/Data."""
+    while path[:len(_DATA) + 1].casefold() == _DATA.casefold() + "/":
+        short = path[len(_DATA):]
+        there = path
+        while not os.path.lexists(there):
+            there = os.path.dirname(there)
+        try:
+            same = len(there) > len(_DATA) and os.path.samefile(there, there[len(_DATA):])
+        except OSError:
+            same = False
+        if not same:
+            break
+        path = short
+    return path
+
+
+def real_path(path: str) -> str:
+    return canonical(os.path.realpath(path)) if possible(path) else path
+
+
+def possible(path: str) -> bool:
+    """Could there be a file with this path at all?"""
+    return "\0" not in path and len(path) <= _PATH_MAX
+
+
 class Guard:
-    """Folders that are never entered: the owner's protected_dirs and what macOS guards with a prompt."""
+    """Folders that are never entered: the owner's protected_dirs and what macOS guards with a prompt.
+
+    They are recognised by name, however it is written, and by identity: another way to the same folder is the folder.
+    """
 
     def __init__(self, home: str, protected: Sequence[str]):
         paths = [os.path.join(home, p) for p in _HOME_BLOCKED] + list(protected) + ["/Volumes"]
-        self._paths = tuple(sorted({p.rstrip("/") for p in paths} | {os.path.realpath(p) for p in paths}))
+        self._names = tuple(sorted({fold(p.rstrip("/")) for p in paths} | {fold(real_path(p)) for p in paths}))
+        self._ids = {i for i in map(self._id, paths) if i is not None}
+        self._dirs: Dict[str, bool] = {}
+
+    @staticmethod
+    def _id(path: str):
+        try:
+            s = os.stat(path)
+        except (OSError, ValueError):
+            return None
+        return s.st_dev, s.st_ino
+
+    def _dir(self, d: str) -> bool:
+        got = self._dirs.get(d)
+        if got is None:
+            parent = os.path.dirname(d)
+            # From the top down, and no further than a protected folder: nothing inside one is ever looked at.
+            got = (parent != d and self._dir(parent)) or self._id(d) in self._ids
+            if len(self._dirs) < 200_000:
+                self._dirs[d] = got
+        return got
 
     def blocked(self, path: str) -> bool:
-        return any(under(path, p) for p in self._paths)
+        if not possible(path):
+            return False  # there is nothing there to enter
+        path = canonical(os.path.normpath(path)) if path else path
+        if under(path, "/.vol"):
+            return True  # a path by inode: it could be anything
+        folded = fold(path)
+        if any(under(folded, p) for p in self._names):
+            return True
+        return self._dir(os.path.dirname(path)) or self._id(path) in self._ids
+
+
+def loads(text: str):
+    """JSON from a file anyone may have written: no endless numbers, no bottomless nesting. ValueError on both."""
+    try:
+        doc = json.loads(text.lstrip("\ufeff"), parse_int=lambda s: int(s) if len(s) <= 40 else 0)
+    except RecursionError as e:
+        raise ValueError("nested") from e
+    level = [doc]
+    for _ in range(100):
+        level = [v for o in level for v in (o.values() if isinstance(o, dict) else o if isinstance(o, list) else ())
+                 if isinstance(v, (dict, list))]
+        if not level:
+            return doc
+    raise ValueError("nested")
 
 
 def resolve(path: str, guard: Guard) -> str:
     """The real file behind a path, or ReadError when it is missing or sits in a folder we do not enter."""
+    if not possible(path):
+        raise ReadError("missing")
     if guard.blocked(path):
         raise ReadError("protected")
-    real = os.path.realpath(path)
-    if guard.blocked(real):
+    target = real_path(path)
+    if guard.blocked(target):
         raise ReadError("protected")
-    if not os.path.lexists(real):
+    if not exists(target):
         raise ReadError("missing")
-    return real
+    return target
+
+
+def _flags(info: os.stat_result) -> int:
+    return getattr(info, "st_flags", 0)
+
+
+def read_head(path: str, n: int) -> bytes:
+    """The first bytes of a program, whatever its size and its name."""
+    fd = open_regular(path, 1 << 62, to_hash=True)
+    try:
+        return os.read(fd, n)
+    except OSError as e:
+        raise ReadError(_reason(e)) from e
+    finally:
+        os.close(fd)
 
 
 def open_regular(path: str, max_bytes: int, dir_fd=None, to_hash: bool = False) -> int:
@@ -77,7 +177,7 @@ def open_regular(path: str, max_bytes: int, dir_fd=None, to_hash: bool = False) 
             raise ReadError("symlink")
         if not st.S_ISREG(info.st_mode):
             raise ReadError("not_regular")
-        if getattr(info, "st_flags", 0) & _DATALESS:
+        if _flags(info) & _DATALESS:
             raise ReadError("cloud")
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
     except OSError as e:
@@ -125,6 +225,17 @@ def sha256_file(path: str, max_bytes: int = HASH_MAX) -> str:
         os.close(fd)
 
 
+def exists(path: str) -> bool:
+    """False only when it is not there: a folder that cannot be searched says nothing, and that is an error."""
+    try:
+        os.lstat(path)
+        return True
+    except OSError as e:
+        if _reason(e) == "missing":
+            return False
+        raise ReadError(_reason(e)) from e
+
+
 def list_dir(path: str) -> List[os.DirEntry]:
     try:
         with os.scandir(path) as it:
@@ -133,8 +244,10 @@ def list_dir(path: str) -> List[os.DirEntry]:
         raise ReadError(_reason(e)) from e
 
 
-def walk(root: str, guard: Guard, max_depth: int, max_files: int, skip: Sequence[str] = ()) -> Iterator[Tuple[str, str]]:
-    """Yield ("file", path), ("denied", dir) and at most one ("limit", root). Symlinked folders are not entered."""
+def walk(root: str, guard: Guard, max_depth: int, max_files: int, skip: Sequence[str] = (),
+         leaves: Sequence[str] = ()) -> Iterator[Tuple[str, str]]:
+    """Yield ("file", path), (reason, dir) for what is not entered, ("leaf", dir) for folders named in `leaves` and at most
+    one ("limit", root). Symlinked folders are not entered."""
     left = max_files
     stack = [(root, 0)]
     while stack:
@@ -151,7 +264,9 @@ def walk(root: str, guard: Guard, max_depth: int, max_files: int, skip: Sequence
         subdirs = []
         for e in entries:
             if e.is_dir(follow_symlinks=False):
-                if e.name not in skip:
+                if e.name in leaves:
+                    yield "leaf", e.path
+                elif e.name not in skip:
                     if depth < max_depth:
                         subdirs.append((e.path, depth + 1))
                     else:

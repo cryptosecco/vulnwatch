@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional, Tuple
 
 from ..config import Config
-from .fs import Guard, under
+from .fs import Guard, canonical, fold, real_path, under
 from .sign import Signer
 
 _PS = re.compile(r"^\s*(\d+)\s+(\d+)\s*$")
@@ -61,7 +61,7 @@ class HostContext:
     agents: List[Tuple[str, str, str]] = field(default_factory=list)
 
     def __post_init__(self):
-        self.home = os.path.realpath(self.home)
+        self.home = real_path(self.home)
         if self.processes is None:
             self.processes = lambda: system_processes(self.run)
         if self.guard is None:
@@ -78,6 +78,7 @@ class HostContext:
 
     def show(self, path: str) -> str:
         """Paths under the home start with ~ in reports; stable keys use the same form."""
+        path = canonical(path)
         if self.root and under(path, self.root):
             return path[len(self.root):] or "/"
         return "~" + path[len(self.home):] if under(path, self.home) else path
@@ -88,19 +89,21 @@ class HostContext:
         return "/".join("<v>" if _VERSION.match(p) else "<id>" if _OPAQUE.match(p) else p for p in parts)
 
     def candidate(self, path: str, why: str) -> None:
-        real = os.path.realpath(path)
-        if not self.guard.blocked(real) and os.path.isfile(real):
-            self.candidates.setdefault(real, why)
+        target = real_path(path)
+        if not self.guard.blocked(target) and os.path.isfile(target):
+            self.candidates.setdefault(target, why)
 
     def suspicious_place(self, path: str) -> Optional[str]:
         """temp, downloads, shared, volume, hidden or None: where software that belongs to nobody usually runs from."""
+        path = canonical(os.path.normpath(path))
+        low = fold(path)
         for d, code in (("/tmp", "temp"), ("/private/tmp", "temp"), ("/var/tmp", "temp"), ("/private/var/tmp", "temp"),
                         ("/Users/Shared", "shared"), ("/dev/shm", "temp")):
-            if under(path, self.sys(d)):
+            if under(low, fold(self.sys(d))):
                 return code
-        if under(path, self.user("Downloads")):
+        if under(low, fold(self.user("Downloads"))):
             return "downloads"
-        if under(path, "/Volumes"):
+        if under(low, "/volumes"):
             return "volume"
         base = self.home if under(path, self.home) else self.root or "/"
         rel = os.path.relpath(path, base).split(os.sep)

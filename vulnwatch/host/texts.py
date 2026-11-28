@@ -34,6 +34,7 @@ KINDS: Dict[str, Tuple[str, str]] = {
     "tools": ("agent tools", "strumenti di un agente"),
     "hook_dir": ("hook scripts", "script degli hook"),
     "hook": ("agent hook", "hook di un agente"),
+    "autorun": ("program that starts by itself", "programma che parte da solo"),
     "hook_script": ("script run by a hook or a server", "script lanciato da un hook o da un server"),
     "mcp": ("MCP server", "server MCP"),
     "setting": ("agent setting", "impostazione di un agente"),
@@ -52,6 +53,7 @@ KINDS: Dict[str, Tuple[str, str]] = {
     "malicious_package": ("malicious package", "pacchetto malevolo"),
     "executable": ("executable on the PATH", "eseguibile nel PATH"),
     "app_signature": ("app signature", "firma di un'app"),
+    "list_changed": ("malware list", "lista di malware"),
 }
 
 REASONS: Dict[str, Tuple[str, str]] = {
@@ -59,6 +61,8 @@ REASONS: Dict[str, Tuple[str, str]] = {
     "place_downloads": ("runs from Downloads", "parte da Download"),
     "place_shared": ("runs from the Shared folder", "parte dalla cartella Condivisa"),
     "place_volume": ("runs from an external disk or a disk image", "parte da un disco esterno o da un'immagine disco"),
+    "place_protected": ("starts from a folder vulnwatch does not enter, so nothing else is known about it",
+                        "parte da una cartella in cui vulnwatch non entra, quindi non se ne sa altro"),
     "place_hidden": ("sits in a hidden folder", "sta in una cartella nascosta"),
     "sign_unsigned": ("not signed", "non firmato"),
     "sign_adhoc": ("ad hoc signature, nobody vouches for it", "firma ad hoc, nessuno ne risponde"),
@@ -109,6 +113,15 @@ REASONS: Dict[str, Tuple[str, str]] = {
     "ext_orphan": ("on disk but not in the browser's list", "sul disco ma non nell'elenco del browser"),
     "ext_unsigned": ("not signed by the store", "non firmata dal negozio"),
     "hash_malware": ("its SHA-256 is in a list of malware samples", "il suo SHA-256 è in una lista di campioni di malware"),
+    "hash_new": ("listed for less than the cooldown: not moved yet", "in lista da meno della pausa di sicurezza: non ancora spostato"),
+    "hash_windows": ("its SHA-256 is in a list of malware samples, but it is a Windows program", "il suo SHA-256 è in una lista di campioni di malware, ma è un programma per Windows"),
+    "list_changed": ("the list on this Mac changed without a new version upstream: somebody edited it, or it is damaged",
+                     "la lista su questo Mac è cambiata senza una nuova versione a monte: qualcuno l'ha modificata, o è rovinata"),
+    "origin_unknown": ("exact name and version in a live MAL record, but npm's lockfile does not say it came from the public registry: "
+                       "it may be a private package with the same name",
+                       "nome e versione esatti in un record MAL valido, ma il lockfile di npm non dice che viene dal registro pubblico: "
+                       "può essere un pacchetto privato con lo stesso nome"),
+    "outside_project": ("reached through a link out of the project: not moved", "raggiunto da un collegamento fuori dal progetto: non spostato"),
     "hash_indicator": ("its SHA-256 is in a list of indicators, which also holds attack tools",
                        "il suo SHA-256 è in una lista di indicatori, che comprende anche strumenti d'attacco"),
     "exact_package": ("exact name and version in a live MAL record", "nome e versione esatti in un record MAL valido"),
@@ -118,6 +131,12 @@ REASONS: Dict[str, Tuple[str, str]] = {
     "not_installed": ("no longer on disk with that version", "non più sul disco con quella versione"),
     "python_manual": ("Python package: vulnwatch does not move it, remove it by hand",
                       "pacchetto Python: vulnwatch non lo sposta, va tolto a mano"),
+    "unresolved_script": ("runs a script whose place cannot be told: not examined", "lancia uno script di cui non si capisce il posto: non esaminato"),
+    "unread_script": ("runs a script that could not be read: not examined", "lancia uno script che non si è potuto leggere: non esaminato"),
+    "credential_name": ("a script with the name of a credential file: its text is not read",
+                        "uno script col nome di un file di credenziali: il testo non si legge"),
+    "unread_plist": ("could not be read or judged", "non si è potuto leggere o giudicare"),
+    "git_runs_program": ("git runs a program", "git lancia un programma"),
     "unread_denied": ("cannot be read", "non si può leggere"),
     "unread_protected": ("points into a protected folder", "porta in una cartella protetta"),
 }
@@ -150,6 +169,8 @@ WHY: Dict[str, Tuple[str, str]] = {
     "command": ("the system command failed or gave an unknown answer", "il comando di sistema è fallito o ha dato una risposta ignota"),
     "error": ("the check failed", "il controllo è fallito"),
     "limit": ("too many files, stopped at the limit", "troppi file, fermato al limite"),
+    "unresolved": ("a script whose place cannot be told", "uno script di cui non si capisce il posto"),
+    "skipped": ("folders of dependencies, only names and sizes are compared", "cartelle di dipendenze, si confrontano solo nomi e dimensioni"),
     "depth": ("too many nested folders", "troppe cartelle annidate"),
     "time": ("out of time", "tempo scaduto"),
     "too_big": ("too big", "troppo grande"),
@@ -159,8 +180,10 @@ WHY: Dict[str, Tuple[str, str]] = {
     "secret": ("credential file, never opened", "file di credenziali, mai aperto"),
     "malformed": ("cannot be parsed", "non si può interpretare"),
     "missing": ("not there", "non c'è"),
+    "stopped": ("stopped at its deadline", "fermato alla scadenza"),
     "no_path": ("the system does not tell which program it is", "il sistema non dice quale programma è"),
     "no_lists": ("no list downloaded yet", "nessuna lista ancora scaricata"),
+    "held": ("the new version lost too many hashes: the previous copy stays", "la nuova versione ha perso troppi hash: resta la copia precedente"),
     "no_run": ("no vulnerability run completed yet", "nessun giro delle vulnerabilità ancora completato"),
 }
 
@@ -175,7 +198,7 @@ PROBLEMS: Dict[str, Tuple[str, str]] = {
     "missing": ("not there any more", "non c'è più"),
     "other_volume": ("on another volume: vulnwatch moves, it never copies", "su un altro volume: vulnwatch sposta, non copia mai"),
     "restored_by_owner": ("you put it back: it is not moved again", "l'hai rimesso tu: non viene più spostato"),
-    "too_many": ("too many matches at once: check the list before moving anything", "troppe corrispondenze insieme: controlla la lista prima di spostare"),
+    "too_many": ("more than ten in a day: check the list before moving anything", "più di dieci in un giorno: controlla la lista prima di spostare"),
     "root": ("running as root", "in esecuzione come root"),
     "path": ("the path is not acceptable", "percorso non accettabile"),
     "not_a_package": ("not inside node_modules", "non è dentro node_modules"),
@@ -183,6 +206,10 @@ PROBLEMS: Dict[str, Tuple[str, str]] = {
     "error": ("the move failed", "lo spostamento è fallito"),
     "stuck": ("another file took its place during the move: it is whole in the quarantine folder, put it back by hand",
               "durante lo spostamento un altro file ha preso il suo posto: è intero nella cartella di quarantena, rimettilo a mano"),
+    "log": ("actions.jsonl cannot be written: nothing moves without a trace", "actions.jsonl non si può scrivere: niente si sposta senza traccia"),
+    "windows": ("a Windows program: it does nothing on a Mac, only reported", "un programma per Windows: su un Mac non fa nulla, solo riferito"),
+    "not_its_service": ("the running service with that label was not loaded from this file: not unloaded",
+                        "il servizio attivo con quell'etichetta non è stato caricato da questo file: non scaricato"),
     "label": ("the launch agent has an invalid label: not unloaded", "l'agente di avvio ha un'etichetta non valida: non scaricato"),
     "bootout": ("the launch agent could not be unloaded: the program may still be running", "l'agente di avvio non si è scaricato: il programma può essere ancora attivo"),
     "bootstrap": ("the launch agent could not be loaded again", "l'agente di avvio non si è ricaricato"),
@@ -233,16 +260,23 @@ def cannot_see() -> List[str]:
           "vulnwatch never enters them.",
           "Documenti, Scrivania, Download, iCloud Drive, Foto, Mail, Messaggi, i contenitori delle altre app e i dischi esterni: "
           "vulnwatch non ci entra."),
-        t("Malware that is not in the hash lists, or that changed even one byte: the lists hold a few thousand samples. "
-          "This is not an antivirus.",
+        t("Malware that is not in the hash lists, or that changed even one byte: the lists hold a few thousand samples, most of them "
+          "for Windows. This is not an antivirus.",
           "Il malware che non è nelle liste di hash, o che è cambiato anche di un solo byte: le liste contano poche migliaia di "
-          "campioni. Questo non è un antivirus."),
+          "campioni, quasi tutti per Windows. Questo non è un antivirus."),
         t("Code that lives only in memory, rootkits, firmware, and anything that can lie to macOS's own tools.",
           "Codice che vive solo in memoria, rootkit, firmware e tutto ciò che sa mentire agli strumenti di macOS."),
-        t("Injection written in words the patterns do not know, in other languages, in images, in web pages or in files the "
-          "agents read outside the folders examined; agents' transcripts and plugin catalogues are not opened.",
-          "L'injection scritta con parole che gli schemi non conoscono, in altre lingue, in immagini, in pagine web o in file "
-          "letti dagli agenti fuori dalle cartelle esaminate; trascrizioni e cataloghi di plugin non vengono aperti."),
-        t("A program running as you can edit the baseline in vulnwatch's folder and hide what it added.",
-          "Un programma che gira col tuo utente può modificare la base nella cartella di vulnwatch e nascondere ciò che ha aggiunto."),
+        t("Agents that keep their files in places not named in host.agent_paths; agents' transcripts and plugin catalogues; in "
+          "projects, hidden, dependency and build folders and the deepest ones.",
+          "Gli agenti che tengono i file in posti non indicati in host.agent_paths; le trascrizioni degli agenti e i cataloghi di "
+          "plugin; nei progetti, le cartelle nascoste, di dipendenze e di build e quelle più profonde."),
+        t("Commands and injection disguised in ways the patterns do not follow (docs/host.md lists the known ones), in other "
+          "languages, in images or in web pages.",
+          "Comandi e injection travestiti in modi che gli schemi non seguono (docs/host.it.md elenca quelli noti), in altre lingue, "
+          "in immagini o in pagine web."),
+        t("A program running as you can edit the baseline, the lists and the quarantine in vulnwatch's folder: hide what it added, "
+          "or add a hash so that a harmless file is moved. Compare the numbers at the head of this report with yesterday's, kept elsewhere.",
+          "Un programma che gira col tuo utente può modificare base, liste e quarantena nella cartella di vulnwatch: nascondere ciò che "
+          "ha aggiunto, o aggiungere un hash perché un file innocuo venga spostato. Confronta i numeri in testa a questo report con "
+          "quelli di ieri, tenuti altrove."),
     ]

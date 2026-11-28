@@ -7,7 +7,8 @@ from urllib.parse import urlsplit
 
 _WORD = r"(?:key|token|secret|passw(?:or)?d|passphrase|pwd|credential|auth)"
 _SECRET_NAMES = re.compile(
-    r"^(?:\.env(?:\..*)?|id_[a-z0-9_-]+|identity|\.?auth\.json|\.?credentials?(?:\.[a-z0-9]+)?|\.git-credentials|"
+    r"^(?:\.env(?:\..*)?|\.envrc|id_[a-z0-9_-]+|identity|\.?auth\.json|\.?credentials?(?:\.(?:json|txt|ya?ml|toml|ini|csv|env|xml|db))?|"
+    r"\.git-credentials|client_secret.*\.json|.*service[-_]?account.*\.json|"
     r"\.netrc|_netrc|\.npmrc|\.pypirc|\.pgpass|\.vault-token|"
     r"(?:.*[._-])?(?:tokens?|secrets?|credentials?|passwords?)(?:\.(?:txt|json|ya?ml|toml|ini|env|csv))?|"
     r".*\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx|keychain|keychain-db|ppk))$", re.IGNORECASE)
@@ -23,8 +24,13 @@ _RULES = (
     (re.compile(r"(?i)(?<![\w.-])([\w.-]{0,80}?%s[\w.-]{0,80}[\"']?[ \t]{0,20}[:=][ \t]{0,20}[\"']?)[^\s\"']+" % _WORD), r"\1" + _GONE),
     (re.compile(r"(?i)(?<![\w-])(--?[\w-]{0,60}?(?:%s|pass)[\w-]{0,60}[= ][ ]{0,20}[\"']?)[^\s\"']+" % _WORD), r"\1" + _GONE),
     (re.compile(r"\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}|\b(?:gh[pousr]|github_pat|glpat|xox[abeprs]|npm|hf|shpat)[-_][A-Za-z0-9_-]{16,}"
-                r"|\bAKIA[0-9A-Z]{12,}|\bAIza[0-9A-Za-z_-]{20,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_.-]+"), _GONE),
+                r"|\bAKIA[0-9A-Z]{12,}|\bAIza[0-9A-Za-z_-]{20,}"
+                r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,4000}\.[A-Za-z0-9_.-]{1,8000}"), _GONE),
 )
+# Variables that make programs load code or send their traffic elsewhere.
+LOADER_VARS = re.compile(
+    r"^(?:[A-Z][A-Z0-9_]*_(?:BASE_URL|API_BASE|API_URL|ENDPOINT)|(?:HTTPS?|ALL)_PROXY|NODE_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|"
+    r"NODE_EXTRA_CA_CERTS|DYLD_\w+|LD_PRELOAD|BASH_ENV|ENV|GIT_SSH_COMMAND|PYTHONSTARTUP|PERL5OPT|RUBYOPT)$")
 _FLAG = re.compile(r"(?i)^--?[\w-]*(?:%s|pass)[\w-]*$" % _WORD)
 
 

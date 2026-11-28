@@ -36,7 +36,8 @@ class TextsTest(unittest.TestCase):
         self.assertEqual(self.codes(r'"((?:ext|git|mcp|sign)_[a-z_]+)"') - known
                          - {"git_hook", "git_hooks", "git_config", "mcp_servers"}, set())
         self.assertEqual({"place_" + p for p in ("temp", "downloads", "shared", "hidden")} - known, set())
-        self.assertEqual(self.codes(r'\(\("(\w+)", "(?:low|medium|high)"\)') - known, set())
+        self.assertEqual(self.codes(r'[(\[,]\s*\("(\w+)", "(?:info|low|medium|high)"\)') - known, set())
+        self.assertEqual({"hash_new", "hash_malware", "hash_windows", "hash_indicator", "list_changed"} - known, set())
 
     def test_not_examined(self):
         what = self.codes(r'unseen(?:\.append)?\(\(?"(\w+)"') | self.codes(r'blind\(r, "(\w+)"')

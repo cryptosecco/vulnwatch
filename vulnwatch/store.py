@@ -1,5 +1,6 @@
 """Local archive (sqlite). Its content is untrusted data: nothing here is a cached security verdict."""
 import fcntl
+import hashlib
 import json
 import os
 import sqlite3
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS ignores (finding_id TEXT PRIMARY KEY, reason TEXT NOT
 CREATE TABLE IF NOT EXISTS hash_files (source TEXT NOT NULL, path TEXT NOT NULL, blob TEXT NOT NULL, fetched_at TEXT NOT NULL,
     PRIMARY KEY (source, path));
 CREATE TABLE IF NOT EXISTS hashes (sha256 TEXT NOT NULL, source TEXT NOT NULL, path TEXT NOT NULL, note TEXT NOT NULL,
-    PRIMARY KEY (sha256, source, path));
+    first_seen TEXT NOT NULL, PRIMARY KEY (sha256, source, path));
 CREATE TABLE IF NOT EXISTS host_base (date TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS host_restored (path TEXT NOT NULL, identity TEXT NOT NULL, restored_at TEXT NOT NULL,
     PRIMARY KEY (path, identity));
@@ -40,8 +41,12 @@ CREATE TABLE IF NOT EXISTS host_restored (path TEXT NOT NULL, identity TEXT NOT 
 
 class Store:
     def __init__(self, path: str):
-        self._db = sqlite3.connect(path)
+        # The check of this Mac runs in a process of its own: neither waits for the other for long, neither fails at once.
+        self._db = sqlite3.connect(path, timeout=60)
         try:
+            columns = [r[1] for r in self._db.execute("PRAGMA table_info(hashes)")]
+            if columns and "first_seen" not in columns:  # public data of an older layout: downloaded again
+                self._db.executescript("DROP TABLE hashes; DROP TABLE IF EXISTS hash_files;")
             self._db.executescript(_SCHEMA)
             self._db.commit()
         except sqlite3.DatabaseError:
@@ -183,36 +188,72 @@ class Store:
 
     def put_hash_file(self, source: str, path: str, blob: str, entries: Iterable[Tuple[str, str]], fetched_at: str) -> None:
         with self._db:
-            self._db.execute("DELETE FROM hashes WHERE source = ? AND path = ?", (source, path))
-            self._db.executemany("INSERT OR REPLACE INTO hashes (sha256, source, path, note) VALUES (?, ?, ?, ?)",
-                                 [(h, source, path, note) for h, note in entries])
-            self._db.execute("INSERT OR REPLACE INTO hash_files (source, path, blob, fetched_at) VALUES (?, ?, ?, ?)",
-                             (source, path, blob, fetched_at))
+            self._put_hash_file(source, path, blob, entries, fetched_at, self._first_seen(source))
 
-    def drop_hash_file(self, source: str, path: str) -> None:
+    def _first_seen(self, source: str) -> Dict[str, str]:
+        return dict(self._db.execute("SELECT sha256, MIN(first_seen) FROM hashes WHERE source = ? GROUP BY sha256", (source,)))
+
+    def _put_hash_file(self, source, path, blob, entries, fetched_at, seen: Dict[str, str]) -> None:
+        self._db.execute("DELETE FROM hashes WHERE source = ? AND path = ?", (source, path))
+        self._db.executemany("INSERT OR REPLACE INTO hashes (sha256, source, path, note, first_seen) VALUES (?, ?, ?, ?, ?)",
+                             [(h, source, path, note, seen.get(h, fetched_at)) for h, note in entries])
+        self._db.execute("INSERT OR REPLACE INTO hash_files (source, path, blob, fetched_at) VALUES (?, ?, ?, ?)",
+                         (source, path, blob, fetched_at))
+
+    def replace_hashes(self, source: str, files: Dict[str, Tuple[str, List[Tuple[str, str]]]], fetched_at: str,
+                       cursors: Dict[str, str]) -> None:
+        """A whole list at once, or nothing: {path: (blob, entries)}. The day each hash was first seen is kept."""
         with self._db:
-            self._db.execute("DELETE FROM hashes WHERE source = ? AND path = ?", (source, path))
-            self._db.execute("DELETE FROM hash_files WHERE source = ? AND path = ?", (source, path))
+            seen = self._first_seen(source)
+            self._db.execute("DELETE FROM hashes WHERE source = ?", (source,))
+            self._db.execute("DELETE FROM hash_files WHERE source = ?", (source,))
+            for path, (blob, entries) in files.items():
+                self._put_hash_file(source, path, blob, entries, fetched_at, seen)
+            self._db.executemany("INSERT OR REPLACE INTO cursors (name, value) VALUES (?, ?)", list(cursors.items()))
+
+    def hash_entries(self, source: str) -> Dict[str, List[Tuple[str, str]]]:
+        out: Dict[str, List[Tuple[str, str]]] = {}
+        for path, h, note in self._db.execute("SELECT path, sha256, note FROM hashes WHERE source = ? ORDER BY path, sha256", (source,)):
+            out.setdefault(path, []).append((h, note))
+        return out
 
     def hash_count(self, source: str) -> int:
         return int(self._db.execute("SELECT COUNT(DISTINCT sha256) FROM hashes WHERE source = ?", (source,)).fetchone()[0])
 
-    def known_hashes(self) -> Dict[str, List[Tuple[str, str, str]]]:
-        out: Dict[str, List[Tuple[str, str, str]]] = {}
-        for h, source, path, note in self._db.execute("SELECT sha256, source, path, note FROM hashes ORDER BY source, path"):
-            out.setdefault(h, []).append((source, path, note))
+    def known_hashes(self) -> Dict[str, List[Tuple[str, str, str, str]]]:
+        """sha256 -> (list, file of the list, note, day first seen)."""
+        out: Dict[str, List[Tuple[str, str, str, str]]] = {}
+        for h, source, path, note, seen in self._db.execute(
+                "SELECT sha256, source, path, note, first_seen FROM hashes ORDER BY source, path"):
+            out.setdefault(h, []).append((source, path, note, seen))
         return out
 
     # baseline of the host check, one per day
-    def host_base(self, before: str) -> Tuple[Optional[str], List[dict]]:
-        """The newest baseline older than `before`: a second run on the same day compares with the same one."""
+    def host_base(self, before: str) -> Tuple[Optional[str], List[dict], str]:
+        """The newest baseline older than `before` (a second run on the same day compares with the same one) and its SHA-256."""
         row = self._db.execute("SELECT date, doc FROM host_base WHERE date < ? ORDER BY date DESC LIMIT 1", (before,)).fetchone()
-        return (row[0], json.loads(row[1])) if row else (None, [])
+        if row is None:
+            return None, [], ""
+        doc = json.loads(row[1])
+        return row[0], doc if isinstance(doc, list) else [], hashlib.sha256(row[1].encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def base_sha256(entries: List[dict]) -> str:
+        return hashlib.sha256(json.dumps(entries, sort_keys=True).encode("utf-8")).hexdigest()
 
     def save_host_base(self, date: str, entries: List[dict], keep: int = 14) -> None:
         with self._db:
-            self._db.execute("INSERT OR REPLACE INTO host_base (date, doc) VALUES (?, ?)", (date, json.dumps(entries)))
+            self._db.execute("INSERT OR REPLACE INTO host_base (date, doc) VALUES (?, ?)", (date, json.dumps(entries, sort_keys=True)))
             self._db.execute("DELETE FROM host_base WHERE date NOT IN (SELECT date FROM host_base ORDER BY date DESC LIMIT ?)", (keep,))
+
+    def malicious_records(self, packages: Iterable[str]) -> List[Advisory]:
+        """OSV's MAL records that name one of these packages, read at once: no cursor stays open on the archive."""
+        out: List[Advisory] = []
+        for name in packages:
+            rows = self._db.execute("SELECT doc FROM advisories WHERE source = 'osv' AND substr(id, 1, 4) = 'MAL-' AND instr(doc, ?) > 0",
+                                    (json.dumps(name),)).fetchall()
+            out += [advisory_from_dict(json.loads(d)) for (d,) in rows]
+        return out
 
     # what the owner put back from quarantine is not moved again
     def add_restored(self, path: str, identity: str, restored_at: str) -> None:

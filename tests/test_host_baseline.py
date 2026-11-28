@@ -57,6 +57,13 @@ class DiffTest(unittest.TestCase):
         d = diff([res(error="boom")], "d", self.base(e("a"), e("p", check="shell")))
         self.assertEqual([x.key for x in d.gone], ["p"])
 
+    def test_blind_check_keeps_all_its_entries(self):
+        r = res()
+        r.blind = True
+        d = diff([r], "d", self.base(e("a"), e("m", kind="mcp"), e("p", check="shell")))
+        self.assertEqual([x.key for x in d.gone], ["p"])
+        self.assertEqual(len(d.kept), 2)
+
     def test_weekly_kinds_survive_the_week(self):
         base = self.base(e("x", kind="executable", check="deep"))
         self.assertEqual(diff([], "d", base).gone, [])
@@ -82,12 +89,12 @@ class StoreBaseTest(unittest.TestCase):
         h = FakeHost()
         try:
             s = h.store
-            self.assertEqual(s.host_base("2026-11-03"), (None, []))
+            self.assertEqual(s.host_base("2026-11-03"), (None, [], ""))
             s.save_host_base("2026-11-02", [{"id": "a"}])
             s.save_host_base("2026-11-03", [{"id": "b"}])
             s.save_host_base("2026-11-03", [{"id": "c"}])
-            self.assertEqual(s.host_base("2026-11-03"), ("2026-11-02", [{"id": "a"}]))
-            self.assertEqual(s.host_base("2026-11-04"), ("2026-11-03", [{"id": "c"}]))
+            self.assertEqual(s.host_base("2026-11-03"), ("2026-11-02", [{"id": "a"}], s.base_sha256([{"id": "a"}])))
+            self.assertEqual(s.host_base("2026-11-04")[:2], ("2026-11-03", [{"id": "c"}]))
             for i in range(1, 29):
                 s.save_host_base("2026-12-%02d" % i, [])
             self.assertEqual(s._db.execute("SELECT COUNT(*) FROM host_base").fetchone()[0], 14)

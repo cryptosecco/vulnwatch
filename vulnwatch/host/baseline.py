@@ -9,6 +9,8 @@ from .model import SEVERITIES, CheckResult, HostEntry
 
 # Only the Sunday check sees these: on the other days their absence means nothing.
 WEEKLY = ("executable", "app_signature")
+# Why nothing is known today about what is under a path.
+_UNREAD = ("denied", "protected", "too_big", "cloud", "symlink", "not_regular", "malformed", "error", "depth", "limit", "secret")
 
 
 @dataclass
@@ -76,8 +78,9 @@ def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict])
     kinds = set().union(*(r.blind_kinds for r in results)) if results else set()
     if not any(r.check == "deep" and r.error is None for r in results):
         kinds |= set(WEEKLY)
-    checks = {r.check for r in results if r.error is not None}
-    places = {p for r in results for p in r.blind_paths} | {p for r in results for _, p, _ in r.unseen if os.path.isabs(p)}
+    checks = {r.check for r in results if r.error is not None or r.blind}
+    places = {p for r in results for p in r.blind_paths}
+    places |= {p for r in results for _, p, why in r.unseen if os.path.isabs(p) and why in _UNREAD}
     gone, kept = [], {}
     for i, (e, d) in old.items():
         if i in status:

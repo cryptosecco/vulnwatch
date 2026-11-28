@@ -46,6 +46,8 @@ class CheckResult:
     blind_kinds: set = field(default_factory=set)
     # The same, for everything under a folder.
     blind_paths: set = field(default_factory=set)
+    # The same, for the whole check: a step broke, ran out of time or hit a limit.
+    blind: bool = False
 
 
 @dataclass(frozen=True)
@@ -74,3 +76,9 @@ class HostSummary:
     actions: List[dict]
     deep: str                                    # no, done, running
     base_date: Optional[str] = None
+    # Serious and other entries of the days before that could not be looked at today: neither gone nor solved.
+    kept: List[HostEntry] = field(default_factory=list)
+    # SHA-256 of the baseline used and of the one saved, for whoever keeps them outside this Mac.
+    base_used: str = ""
+    base_saved: str = ""
+    errors: Tuple[str, ...] = ()                 # of the downloads

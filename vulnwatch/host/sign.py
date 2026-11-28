@@ -4,19 +4,33 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Dict, List
 
-from .fs import under
+from .fs import canonical, fold, under
 
 _TEAM = re.compile(r"^TeamIdentifier=([A-Z0-9]{10})$", re.MULTILINE)
 CODESIGN = "/usr/bin/codesign"
+# Apple's own software, and what Apple signs for the App Store.
+APPLE = "anchor apple or (anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.9] exists)"
 # Sealed by System Integrity Protection: Apple's own, not writable even by root.
 SYSTEM_DIRS = ("/System", "/bin", "/sbin", "/usr", "/Library/Apple")
 NOT_SYSTEM = ("/usr/local",)
 
 
 def system_path(path: str, root: str = "") -> bool:
+    """Trusted as Apple's without looking: only the plain spelling of a path in a sealed folder."""
+    path = canonical(path)
+    if os.path.normpath(path) != path or under(path, root + "/System/Volumes"):
+        return False
     if any(under(path, root + p) for p in NOT_SYSTEM):
         return False
     return any(under(path, root + p) for p in SYSTEM_DIRS)
+
+
+def forbidden_path(path: str, root: str = "") -> bool:
+    """Never to be touched: the same folders, however the path is written, and anything left under /System."""
+    path = fold(canonical(path))
+    if any(under(path, fold(root + p)) for p in NOT_SYSTEM):
+        return False
+    return under(path, "/.vol") or any(under(path, fold(root + p)) for p in SYSTEM_DIRS)
 
 
 @dataclass(frozen=True)
@@ -62,9 +76,9 @@ class Signer:
 
     def is_apple(self, path: str) -> bool:
         """True unless codesign says clearly that Apple did not sign it: the answer that stops a quarantine."""
-        if system_path(path, self._root):
+        if forbidden_path(path, self._root):
             return True
-        r = self._verify(path, "anchor apple", [])
+        r = self._verify(path, APPLE, [])
         if r.returncode == 3:
             return False
         # A folder that is no bundle at all has no signature either (an npm package, a folder named like an app).

@@ -16,8 +16,9 @@ from . import setup as setup_mod
 from .apply import apply_finding, can_apply, instructions
 from .brew_client import BrewClient, brew_env
 from .config import Config, ConfigError, load_config
-from .host import quarantine, texts
+from .host import limits, quarantine, texts
 from .host.context import HostContext
+from .host.report import mark_stopped
 from .host.runner import is_sunday, run_host, sync_lists
 from .i18n import language, set_language, t
 from .inventory import collect
@@ -34,6 +35,8 @@ INSTALL_ROOT = "/usr/local/libexec/vulnwatch"
 PLIST = "/Library/LaunchAgents/local.vulnwatch.plist"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _STALE_LOCK_HOURS = 6
+_STALE_HOST_HOURS = 2
+PYTHON = "/usr/bin/python3"
 
 
 def _config(dev: bool, config_path: Optional[str]) -> Config:
@@ -51,6 +54,7 @@ def _parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help=t("run the daily check now", "esegue il controllo giornaliero"))
     h = sub.add_parser("host", help=t("check this Mac and the agents' environment now (reads and reports)",
                                       "controlla ora questo Mac e l'ambiente degli agenti (legge e riferisce)"))
+    h.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)  # what `run` and `host` start
     h.add_argument("--deep", action="store_true", help=t("also run Sunday's deep check", "fa anche il controllo profondo della domenica"))
     rs = sub.add_parser("restore", help=t("put a quarantined item back; without an id, list them",
                                           "rimette un elemento in quarantena; senza id, li elenca"))
@@ -113,20 +117,13 @@ def _run(cfg: Config, dev: bool, problems: List[str], notify) -> int:
         notify(t("vulnwatch: startup error, see the logs", "vulnwatch: errore in avvio, vedi i log"))
         raise
     ctx = _ctx(cfg, dev, problems, tmp, store, run, fetcher, notify)
-    host_on = cfg.host.enabled and not problems
     try:
-        # I1: every public download first, the machine afterwards.
-        list_errors = sync_lists(fetcher, store, ctx.now, cfg, tmp) if host_on else []
-        try:
-            code, summary = run_daily(ctx)
-            print("Report: %s" % os.path.join(ctx.report_dir, summary.date + ".md"))
-            return code
-        except Exception:
-            notify(t("vulnwatch: unexpected error, see the logs", "vulnwatch: errore inatteso, vedi i log"))
-            raise
-        finally:
-            if host_on:
-                _host_scan(cfg, dev, run, store, ctx.now, is_sunday(ctx.now), list_errors, notify)
+        code, summary = run_daily(ctx)
+        print("Report: %s" % os.path.join(ctx.report_dir, summary.date + ".md"))
+        return code
+    except Exception:
+        notify(t("vulnwatch: unexpected error, see the logs", "vulnwatch: errore inatteso, vedi i log"))
+        raise
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         _write_request_log(cfg, ctx.now, fetcher)
@@ -138,30 +135,49 @@ def _host_context(cfg: Config, run: Runner, store: Store, now: datetime) -> Host
                        actions_log=os.path.join(cfg.log_dir, "actions.jsonl"), path_env=os.environ.get("PATH", ""))
 
 
-def _host_scan(cfg: Config, dev: bool, run: Runner, store: Store, now: datetime, deep: bool, list_errors: List[str], notify) -> int:
-    """The check of this Mac. It never raises: a failure here must not hide the outcome of the vulnerability run."""
+def _worker_argv(dev: bool, deep: bool) -> List[str]:
+    return [PYTHON, "-I", "-B", os.path.join(REPO_ROOT, "vulnwatch.py"), "host", "--worker"] + (["--dev"] if dev else []) \
+        + (["--deep"] if deep else [])
+
+
+def _host(cfg: Config, dev: bool, deep: bool, notify) -> int:
+    """The check of this Mac, in a process of its own: it has read nothing before its public downloads, it does not hold
+    the daily run's lock, and it is killed at its deadline with everything it started."""
+    now = datetime.now(timezone.utc)
+    seconds = limits.kill_after(deep or is_sunday(now), cfg.host.quarantine and not dev)
+    code = limits.supervise(_worker_argv(dev, deep), seconds)
+    if code is None:
+        try:
+            mark_stopped(os.path.join(cfg.state_dir, "reports"), now)
+        except OSError:
+            pass
+        notify(t("vulnwatch: the check of this Mac was stopped at its deadline", "vulnwatch: il controllo di questo Mac è stato fermato alla scadenza"))
+        return 3
+    if code == 4 and _lock_age_hours(os.path.join(cfg.state_dir, "host.lock")) > _STALE_HOST_HOURS:
+        notify(t("vulnwatch: the check of this Mac is stuck", "vulnwatch: il controllo di questo Mac è bloccato"))
+    return code
+
+
+def _host_worker(cfg: Config, dev: bool, deep: bool, notify) -> int:
+    run, store = Runner(), Store(os.path.join(cfg.state_dir, "state.db"))
+    now = datetime.now(timezone.utc)
+    deep = deep or is_sunday(now)
+    fetcher = Fetcher(UrllibTransport(), cfg.allowed_hosts, min_interval=cfg.min_request_interval, host_intervals=cfg.host_intervals)
+    tmp = tempfile.mkdtemp(dir=cfg.state_dir)
     try:
+        # I1: every public download first, this Mac afterwards.
+        errors = sync_lists(fetcher, store, now, cfg, tmp, fresh=deep)
+        _write_request_log(cfg, now, fetcher)
         report_dir = os.path.join(cfg.state_dir, "reports")
-        code, summary = run_host(_host_context(cfg, run, store, now), report_dir, deep, dev, notify, tuple(list_errors))
+        code, summary = run_host(_host_context(cfg, run, store, now), report_dir, deep, dev, notify, errors)
         print("Host report: %s" % os.path.join(report_dir, "host-%s.md" % summary.date))
         return code
     except Exception as e:  # noqa: BLE001
         print(t("The check of this Mac failed: %s", "Il controllo di questo Mac è fallito: %s") % clean_text(type(e).__name__, 60))
         notify(t("vulnwatch: the check of this Mac failed, see the logs", "vulnwatch: il controllo di questo Mac è fallito, vedi i log"))
         return 3
-
-
-def _host(cfg: Config, dev: bool, deep: bool, notify) -> int:
-    run, store = Runner(), Store(os.path.join(cfg.state_dir, "state.db"))
-    now = datetime.now(timezone.utc)
-    fetcher = Fetcher(UrllibTransport(), cfg.allowed_hosts, min_interval=cfg.min_request_interval, host_intervals=cfg.host_intervals)
-    tmp = tempfile.mkdtemp(dir=cfg.state_dir)
-    try:
-        errors = sync_lists(fetcher, store, now, cfg, tmp)
-        return _host_scan(cfg, dev, run, store, now, deep or is_sunday(now), errors, notify)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-        _write_request_log(cfg, now, fetcher)
         store.close()
 
 
@@ -170,7 +186,7 @@ def _restore(cfg: Config, eid: Optional[str]) -> int:
     try:
         ctx = _host_context(cfg, Runner(), store, datetime.now(timezone.utc))
         if eid is None:
-            items = [x for x in quarantine.listing(ctx) if x["status"] == "quarantined"]
+            items = quarantine.listing(ctx)
             for x in items:
                 print("%s  %s  %s" % (x["id"], clean_text(x["time"], 20), clean_text(x["path"], 400)))
             if not items:
@@ -319,7 +335,16 @@ def main(argv: List[str], config_path: Optional[str] = None, notifier=None) -> i
         print(t("Entry %s ignored. It stays visible in the Ignored section of the report.",
                 "Voce %s ignorata. Resterà visibile nella sezione Ignorate del report.") % clean_text(args.id, 40))
         return 0
-    lock_path = os.path.join(cfg.state_dir, "run.lock")
+    if problems and not is_run:
+        for p in problems:
+            print("- " + p)
+        print(t("Suspected tampering: nothing applied.", "Manomissione sospetta: non applico nulla.") if args.cmd == "apply" else
+              t("Suspected tampering: stopped.", "Manomissione sospetta: mi fermo."))
+        return 2
+    if args.cmd == "host" and not args.worker:
+        return _host(cfg, dev, args.deep, notify)
+    # The check of this Mac has a lock of its own: whatever happens to it, the daily run starts.
+    lock_path = os.path.join(cfg.state_dir, "host.lock" if args.cmd in ("host", "restore") else "run.lock")
     lock = RunLock(lock_path)
     try:
         lock.__enter__()
@@ -329,18 +354,19 @@ def main(argv: List[str], config_path: Optional[str] = None, notifier=None) -> i
             notify(t("vulnwatch: run stuck for more than %d hours", "vulnwatch: esecuzione bloccata da più di %d ore") % _STALE_LOCK_HOURS)
         return 4
     try:
-        if is_run:
-            return _run(cfg, dev, problems, notify)
-        if problems:
-            for p in problems:
-                print("- " + p)
-            print(t("Suspected tampering: nothing applied.", "Manomissione sospetta: non applico nulla.") if args.cmd == "apply" else
-                  t("Suspected tampering: stopped.", "Manomissione sospetta: mi fermo."))
-            return 2
-        if args.cmd == "host":
-            return _host(cfg, dev, args.deep, notify)
-        if args.cmd == "restore":
-            return _restore(cfg, args.id)
-        return _apply(cfg, dev, args.id, args.accept_fresh)
+        try:
+            if is_run:
+                return _run(cfg, dev, problems, notify)
+            if args.cmd == "host":
+                return _host_worker(cfg, dev, args.deep, notify)
+            if args.cmd == "restore":
+                return _restore(cfg, args.id)
+            return _apply(cfg, dev, args.id, args.accept_fresh)
+        finally:
+            lock.__exit__(None, None, None)
     finally:
-        lock.__exit__(None, None, None)
+        if is_run and cfg.host.enabled and not problems:
+            try:
+                _host(cfg, dev, False, notify)
+            except Exception:  # noqa: BLE001 - the vulnerability check has its own outcome
+                notify(t("vulnwatch: the check of this Mac failed, see the logs", "vulnwatch: il controllo di questo Mac è fallito, vedi i log"))

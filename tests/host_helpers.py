@@ -14,6 +14,7 @@ from vulnwatch.host.context import HostContext, Process
 from vulnwatch.store import Store
 
 UID = os.getuid()
+OLD = "2026-10-01T00:00:00.000Z"  # listed long enough ago to be certain
 CODESIGN = "/usr/bin/codesign"
 
 
@@ -28,6 +29,7 @@ class FakeMac:
         self.calls = []
         self.sign = {}
         self.loaded = set()
+        self.plists = {}  # service -> the plist launchd loaded it from
         self.answers = {
             ("/usr/bin/csrutil", "status"): done(0, "System Integrity Protection status: enabled.\n"),
             ("/usr/sbin/spctl", "--status"): done(0, "assessments enabled\n"),
@@ -69,17 +71,23 @@ class FakeMac:
                                              "code object is not signed at all"))
         if "-dv" in argv:
             sig = {"adhoc": "Signature=adhoc\nTeamIdentifier=not set\n", "apple": "Authority=Software Signing\nTeamIdentifier=not set\n",
+                   "appstore": "Authority=Apple Mac OS Application Signing\nTeamIdentifier=ABCDE12345\n",
                    "untrusted": "Authority=Someone\nTeamIdentifier=not set\n", "invalid": "Authority=X\nTeamIdentifier=ABCDE12345\n"}
             return done(0, "", sig.get(who, "Authority=Developer ID\nTeamIdentifier=%s\n" % who))
         if who == "invalid":
             return done(1, "", "%s: invalid signature (code or signature have been modified)\n" % path)
         if "-R=anchor apple" in argv:
             return done(0 if who == "apple" else 3)
+        if any(a.startswith("-R=anchor apple or") for a in argv):
+            return done(0 if who in ("apple", "appstore") else 3)
         return done(0 if who not in ("adhoc", "untrusted") else 3)
 
     def _launchctl(self, argv):
         if argv[1] == "print":
-            return done(0 if argv[2] in self.loaded else 113)
+            if argv[2] not in self.loaded:
+                return done(113)
+            return done(0, "%s = {\n\tactive count = 1\n\tpath = %s\n\ttype = LaunchAgent\n}\n" % (
+                argv[2], self.plists.get(argv[2], "(submitted by x)")))
         if argv[1] == "bootout":
             if argv[2] in self.loaded:
                 self.loaded.discard(argv[2])
@@ -87,7 +95,9 @@ class FakeMac:
             return done(3)
         if argv[1] == "bootstrap":
             with open(argv[3], "rb") as f:
-                self.loaded.add(argv[2] + "/" + plistlib.load(f)["Label"])
+                service = argv[2] + "/" + plistlib.load(f)["Label"]
+            self.loaded.add(service)
+            self.plists[service] = argv[3]
             return done(0)
         return done(64)
 
@@ -144,6 +154,12 @@ class FakeHost:
     def agent(self, label, args, rel=None, **extra):
         return self.put(rel or "home/Library/LaunchAgents/%s.plist" % label,
                         plistlib.dumps(dict({"Label": label, "ProgramArguments": args}, **extra)))
+
+    def load(self, label, plist):
+        """The launch agent is running, loaded from this plist."""
+        service = "gui/%d/%s" % (UID, label)
+        self.mac.loaded.add(service)
+        self.mac.plists[service] = plist
 
     def proc(self, path, pid=None, uid=UID):
         self.procs.append(Process(pid or 1000 + len(self.procs), uid, path))

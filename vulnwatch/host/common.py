@@ -3,11 +3,12 @@ import os
 from typing import Callable, Iterable, List, Tuple
 
 from .context import HostContext
-from .fs import ReadError, open_regular, under
+from .fs import ReadError, read_head, under
 from .model import CheckResult, at_least
 
 _MACHO = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbf"}
-_PLACE_SEVERITY = {"temp": "high", "downloads": "high", "shared": "high", "volume": "medium", "hidden": "medium"}
+_PLACE_SEVERITY = {"temp": "high", "downloads": "high", "shared": "high", "volume": "medium", "protected": "medium",
+                   "hidden": "medium"}
 _PLACE_SIGNED = {"temp": "medium", "downloads": "medium", "shared": "medium", "volume": "medium", "hidden": "info"}
 # Hidden folders where developer tools normally live: still recorded, less alarming.
 _DEV_HIDDEN = (".nvm", ".volta", ".cargo", ".rustup", ".bun", ".npm-global", ".local/bin", ".local/share", ".pyenv", ".rbenv",
@@ -26,28 +27,21 @@ def worst_of(severities: Iterable[str]) -> str:
 
 def is_macho(path: str) -> bool:
     try:
-        return _head(path) in _MACHO
+        return read_head(path, 4) in _MACHO
     except ReadError:
         return False
 
 
-def _head(path: str) -> bytes:
-    fd = open_regular(path, 1 << 62, to_hash=True)
-    try:
-        return os.read(fd, 4)
-    finally:
-        os.close(fd)
-
-
 def program_reasons(ctx: HostContext, path: str, always_sign: bool = False) -> List[Tuple[str, str]]:
     """(reason, severity) for an executable: where it sits and who signed it."""
+    place = ctx.suspicious_place(path)
     if ctx.guard.blocked(path):
-        sig = None  # opening it would make macOS ask for permission: only the place is known
-    else:
-        sig = ctx.signer.signature(path) if always_sign or is_macho(path) else None
+        # Opening it would make macOS ask for permission: only the place is known, and that alone is worth a look.
+        place = place if place and place != "hidden" else "protected"
+        return [("place_" + place, _PLACE_SEVERITY[place])]
+    sig = ctx.signer.signature(path) if always_sign or is_macho(path) else None
     strong = sig is not None and not sig.weak
     out = []
-    place = ctx.suspicious_place(path)
     if place:
         out.append(("place_" + place, _PLACE_SIGNED[place] if strong else _PLACE_SEVERITY[place]))
         if place == "hidden" and not strong and _dev_tool(ctx, path):
@@ -77,10 +71,23 @@ def blind(r: CheckResult, kind: str, why: str = "command") -> None:
 
 
 def run_steps(r: CheckResult, steps: List[Tuple[str, Callable[[], None]]]) -> None:
-    """One broken step must not stop the others, and must not look clean."""
+    """One broken step must not stop the others, and must not look clean: the whole check becomes blind."""
     for kind, fn in steps:
         try:
             fn()
         except Exception:  # noqa: BLE001
             r.unseen.append((kind, "", "error"))
-            r.blind_kinds.add(kind)
+            r.blind = True
+
+
+def guarded(r: CheckResult, kind: str, path: str, fn: Callable, *args):
+    """One broken file must not blind a step. What was known about it yesterday is kept."""
+    try:
+        return fn(*args)
+    except ReadError as e:
+        if e.reason != "missing":
+            r.unseen.append((kind, path, e.reason))
+    except Exception:  # noqa: BLE001
+        r.unseen.append((kind, path, "error"))
+        r.blind_paths.add(path)
+    return None

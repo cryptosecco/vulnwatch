@@ -1,8 +1,9 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
-from vulnwatch.host.fs import Guard, ReadError, read_bytes, resolve, sha256_file
+from vulnwatch.host.fs import Guard, ReadError, read_bytes, resolve, sha256_file, walk
 from vulnwatch.host.redact import fingerprint_text, is_secret_name, redact, redact_argv, safe_url
 
 
@@ -56,6 +57,29 @@ class FsTest(unittest.TestCase):
             self.assertEqual(self.reason(sha256_file, p, 100), "secret", name)
         for name in ("id_ed25519.pub", "README.md", "settings.json", "environment.ts", "tokenizer.py"):
             self.assertFalse(is_secret_name(name), name)
+
+    def test_a_folder_that_cannot_be_searched_is_not_empty(self):
+        p = self.write("locked/a.txt")
+        os.chmod(os.path.dirname(p), 0)
+        try:
+            self.assertEqual(self.reason(resolve, p, self.guard), "denied")
+        finally:
+            os.chmod(os.path.dirname(p), 0o700)
+        self.assertEqual(self.reason(resolve, p + "-no", self.guard), "missing")
+        for impossible in ("/x\0y", "/" + "a/" * 5000):
+            self.assertEqual(self.reason(resolve, impossible, self.guard), "missing")
+
+    def test_links_are_not_walked(self):
+        self.write("w/a/x")
+        os.symlink("..", os.path.join(self.home, "w/a/up"))
+        os.symlink(os.path.join(self.home, "w"), os.path.join(self.home, "w/b"))
+        got = [p for what, p in walk(os.path.join(self.home, "w"), self.guard, 50, 1000) if what == "file"]
+        self.assertEqual(sorted(os.path.basename(p) for p in got), ["b", "up", "x"])  # links are files here: seen, not entered
+
+    def test_cloud_files_are_not_downloaded(self):
+        p = self.write("a.txt")
+        with mock.patch("vulnwatch.host.fs._flags", lambda info: 0x40000000):
+            self.assertEqual(self.reason(read_bytes, p, 100), "cloud")
 
     def test_a_program_cannot_hide_behind_the_name_of_a_credential(self):
         p = self.write("bin/my-token", b"#!/bin/sh\n")
