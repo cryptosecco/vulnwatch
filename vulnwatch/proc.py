@@ -6,7 +6,8 @@ from typing import Dict, List, Optional, Tuple
 class Runner:
     def __call__(self, argv: List[str], timeout: float, env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
         try:
-            return subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, env=env, check=False)
+            return subprocess.run(list(argv), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=timeout, env=env, check=False)
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(list(argv), 124, "", "timeout")
         except OSError as e:

@@ -6,6 +6,7 @@ _ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _ANSI_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _SPACE = re.compile(r"\s+")
 _DROP = {"Cc", "Cf", "Co", "Cs"}
+_HTTP = re.compile(r"(?i)\bhttp")
 
 
 def clean_text(value: object, max_len: int = 500) -> str:
@@ -24,3 +25,15 @@ def clean_text(value: object, max_len: int = 500) -> str:
     if len(s) > max_len:
         s = s[: max_len - 1] + "…"
     return s
+
+
+def defang(value: object, max_len: int = 500) -> str:
+    """Text that cannot become a link, a code fence or a table cell."""
+    s = clean_text(value, max_len).replace("`", "'").replace("|", "/")
+    return _HTTP.sub("hxxp", s).replace("://", "[:]//").replace("](", "] (")
+
+
+def inert(value: object, max_len: int = 200) -> str:
+    """The same, as a Markdown code span."""
+    s = defang(value, max_len)
+    return "`%s`" % s if s else "`-`"

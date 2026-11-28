@@ -133,9 +133,9 @@ def _rollback(f: Finding, keg: Optional[str]) -> str:
     return t("no automatic rollback", "nessun rollback automatico")
 
 
-def _log(path: str, record: dict) -> None:
+def log_action(path: str, record: dict) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
+    with open(path, "a", encoding="utf-8", errors="replace") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
@@ -146,7 +146,7 @@ def apply_finding(f: Finding, audit_fn: Callable[[], AuditResult], ctx: ApplyCon
     def finish(status: str, problems: List[str]) -> ApplyOutcome:
         record["status"] = status
         record["problems"] = problems
-        _log(ctx.actions_log, record)
+        log_action(ctx.actions_log, record)
         return ApplyOutcome(status, problems, record)
 
     fresh = audit_fn()
