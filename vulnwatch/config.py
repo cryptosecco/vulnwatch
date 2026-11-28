@@ -24,6 +24,15 @@ class RuntimeSpec:
 
 
 @dataclass(frozen=True)
+class HostConfig:
+    """`vulnwatch host`: the check of this Mac. Quarantine is off unless the owner turns it on."""
+    enabled: bool = True
+    quarantine: bool = False
+    agent_paths: Tuple[str, ...] = ()
+    bin_dirs: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Config:
     user: str
     auto_apply: bool
@@ -51,6 +60,7 @@ class Config:
     log_dir: str
     aliases_file: str
     language: str = "en"
+    host: HostConfig = HostConfig()
 
 
 _STR_LISTS = ("allowed_hosts", "osv_ecosystems", "hold", "app_dirs", "lockfile_roots", "protected_dirs", "venv_roots")
@@ -62,7 +72,7 @@ _NULLABLE_PATHS = ("path_node", "brew")
 LANGUAGES = ("en", "it")
 _KEYS = set(_STR_LISTS) | set(_INTS) | set(_STRS) | set(_NULLABLE_PATHS) | {
     "auto_apply", "min_request_interval", "host_intervals", "npm_global", "runtimes"}
-_OPTIONAL = {"language"}
+_OPTIONAL = {"language", "host"}
 
 
 def _expand(p: str) -> str:
@@ -77,6 +87,24 @@ def _str_list(name, v):
     if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
         raise ConfigError("%s: expected a list of non-empty strings" % name)
     return tuple(v)
+
+
+def _host(raw) -> HostConfig:
+    if not isinstance(raw, dict):
+        raise ConfigError("host: expected an object")
+    known = {"enabled", "quarantine", "agent_paths", "bin_dirs"}
+    if set(raw) - known:
+        raise ConfigError("host: unknown keys: %s" % ", ".join(sorted(set(raw) - known)))
+    vals = {}
+    for k in ("enabled", "quarantine"):
+        if k in raw:
+            if not isinstance(raw[k], bool):
+                raise ConfigError("host.%s: expected true or false" % k)
+            vals[k] = raw[k]
+    for k in ("agent_paths", "bin_dirs"):
+        if k in raw:
+            vals[k] = tuple(_expand(p) for p in _str_list("host." + k, raw[k]))
+    return HostConfig(**vals)
 
 
 def load_config(path: str) -> Config:
@@ -117,6 +145,8 @@ def load_config(path: str) -> Config:
     if lang not in LANGUAGES:
         raise ConfigError("language: expected one of %s" % ", ".join(LANGUAGES))
     vals["language"] = lang
+    if "host" in raw:
+        vals["host"] = _host(raw["host"])
     if not isinstance(raw["auto_apply"], bool):
         raise ConfigError("auto_apply: expected true or false")
     vals["auto_apply"] = raw["auto_apply"]

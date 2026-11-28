@@ -54,6 +54,7 @@ DEFAULTS = {
     "state_dir": "~/Library/Application Support/vulnwatch",
     "log_dir": "~/Library/Logs/vulnwatch",
     "aliases_file": "aliases.json",
+    "host": {"enabled": True, "quarantine": False, "agent_paths": [], "bin_dirs": []},
 }
 PRIVATE_DIRS = ["~/Documents", "~/Desktop", "~/Downloads", "~/Library/Mobile Documents"]
 
