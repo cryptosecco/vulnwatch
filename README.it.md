@@ -12,12 +12,13 @@
  | cve.now    |      | ciò che hai installato         |      | report alle 07:30    |
  | CISA KEV   | ---> | è confrontato qui, in locale;  | ---> | vulnwatch apply <id> |
  | record CVE |      | aggiornamenti verificati prima |      |                      |
- | OSV        |      |                                |      |                      |
+ | OSV        |      | anche il Mac è controllato,    |      | report della macchina|
+ | liste hash |      | e solo riferito                |      |                      |
  +------------+      +--------------------------------+      +----------------------+
                     <----- nulla del tuo Mac torna indietro -----
 ```
 
-**Un controllo giornaliero delle vulnerabilità del tuo Mac che non rivela a nessuno cosa usi.**
+**Un controllo giornaliero del tuo Mac, del suo software e dell'ambiente dei tuoi agenti, che non rivela a nessuno cosa usi.**
 
 [![tests](https://github.com/cryptosecco/vulnwatch/actions/workflows/tests.yml/badge.svg)](https://github.com/cryptosecco/vulnwatch/actions/workflows/tests.yml) · macOS · solo libreria standard di Python · [MIT](LICENSE) · *[Read in English](README.md)*
 
@@ -35,6 +36,7 @@ vulnwatch fa tutto il controllo **sul tuo Mac**:
 - Ogni mattina alle 07:30 scarica gli stessi dati pubblici sulle vulnerabilità che riceve chiunque e li confronta in locale con ciò che hai installato.
 - Ti dice cosa è colpito, qual è la correzione e il comando esatto per applicarla dopo un nuovo audit.
 - Parte in **modalità ombra**: segnala, ma non cambia mai nulla da solo, finché non decidi di accendere gli aggiornamenti automatici.
+- Controlla anche **il Mac stesso**: cosa parte da solo, le difese di macOS, i programmi in esecuzione, le estensioni dei browser, il malware noto, e le istruzioni, le skill, gli hook e i server dei tuoi agenti.
 
 ## Cosa ottieni
 
@@ -94,6 +96,44 @@ Le confronta con:
 - pacchetti npm globali;
 - copie di Node e Bun, nel PATH o installate con nvm, volta, fnm, asdf, mise;
 - i pacchetti fissati nei lockfile dei tuoi progetti: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt`.
+
+## Il controllo di questo Mac
+
+Dopo il controllo delle vulnerabilità, `vulnwatch host` guarda la macchina e l'ambiente in cui lavorano i tuoi agenti. Questi strumenti vedono i tuoi file ed eseguono comandi per te: una riga infilata in una skill o in un hook vale quanto un programma.
+
+| Guarda | Per esempio |
+|---|---|
+| cosa parte da solo | agenti di avvio, cron, profili, estensioni, elementi dentro le app |
+| le difese di macOS | SIP, Gatekeeper, XProtect e i suoi aggiornamenti, FileVault, firewall |
+| programmi, porte, connessioni | programmi non firmati, programmi lanciati da cartelle temporanee, porte aperte sulla rete |
+| browser e privacy | estensioni con permessi larghi o non dal negozio, app che possono chiedere fotocamera e microfono |
+| ambiente degli agenti | `CLAUDE.md`, `AGENTS.md`, skill, hook, server MCP, hook di git: cambi, injection, `curl … \| sh`, comandi codificati, indirizzi usati per rubare dati |
+| shell e accessi | file di avvio, chiavi SSH che possono entrare, regole sudo, comandi nuovi |
+| malware noti | SHA-256 contro due liste pubbliche, confrontate in locale; pacchetti npm che OSV dichiara malevoli |
+| la domenica, a fondo | l'hash di ogni eseguibile nel PATH, la firma di ogni app |
+
+Il primo report è la base; dal secondo giorno vedi le differenze. Una voce appare così:
+
+```markdown
+- **grave** · hook di un agente · `aa274b183516`
+  - Nome: [testo non fidato] `PostToolUse`
+  - Dove: `/Users/you/Code/app/.claude/settings.json` · righe 7
+  - Perché: scarica codice e lo esegue (curl passato a una shell)
+```
+
+Un report non contiene mai il contenuto di un file: solo dove, quale riga e che tipo di schema. I file di credenziali si contano, non si aprono.
+
+**Cosa non vede.** Non è un antivirus e non chiede l'accesso completo al disco, quindi non può leggere quali app registrano lo schermo o la tastiera, né il database degli Elementi login. Non legge ciò che legge solo root, non entra mai in Documenti, Scrivania, Download, iCloud, Mail, Messaggi o Foto, e non conosce il malware che manca dalle liste né l'injection scritta con parole che non si aspetta. Ogni report dice cosa non è stato esaminato, e non lo dà mai per pulito. L'elenco completo è in [docs/host.md](docs/host.md) (in inglese).
+
+**La quarantena è spenta.** Se metti `"host": {"quarantine": true}` in `config/config.json` e reinstalli, vulnwatch sposta **solo il malware noto**: un file il cui hash è in una lista di campioni di malware, oppure un pacchetto npm con nome e versione esatti di un record MAL valido. È un solo spostamento in `quarantine/<data>/`, senza permessi: mai una cancellazione, mai un file di Apple, mai un sospetto. `vulnwatch restore <id>` lo rimette com'era.
+
+Per un pacchetto npm malevolo si sposta la sua cartella dentro `node_modules`. Il resto tocca a te: togli il suo nome da `package.json` e dal lockfile, o la prossima installazione lo riporta; e considera rubati i segreti che il suo script di installazione poteva leggere. I pacchetti Python vengono solo riferiti. I dettagli sono in [docs/host.md](docs/host.md#quarantine).
+
+**Le cartelle dei tuoi agenti.** Oltre a quelle note (`~/.claude`, `~/.claude.json` e simili, e quelle dentro i progetti), aggiungi le tue:
+
+```json
+"host": {"agent_paths": ["~/work/my-agents/*", "~/work/agent-hooks"]}
+```
 
 ## Rispetto ad altri strumenti
 
@@ -163,8 +203,10 @@ Modalità:    ombra (solo report, non applica mai nulla da solo)
 | `vulnwatch ignore <id> --reason "…"` | toglie una voce dalle cose da fare (resta elencata tra le "Ignorate") |
 | `vulnwatch selfcheck` | verifica la copia installata con il suo manifest |
 | `vulnwatch run` | esegue subito il controllo giornaliero |
+| `vulnwatch host` | controlla subito questo Mac (`--deep` aggiunge il controllo della domenica) |
+| `vulnwatch restore` | elenca cosa c'è in quarantena; con un id, lo rimette |
 
-I log sono in `~/Library/Logs/vulnwatch/`. `actions.jsonl` registra ogni modifica fatta da vulnwatch, `requests-<data>.log` ogni richiesta HTTP fatta da vulnwatch (in `run` e in `apply`).
+I log sono in `~/Library/Logs/vulnwatch/`. `actions.jsonl` registra ogni modifica fatta da vulnwatch, quarantena compresa; `requests-<data>.log` ogni richiesta HTTP fatta da vulnwatch (in `run`, `host` e `apply`). Il report della macchina è `host-<data>.md` e `.json`, accanto all'altro; `vulnwatch ignore` funziona anche con i suoi id.
 
 ## Accendere la corsia automatica
 
@@ -192,12 +234,12 @@ sudo ./install.sh "$(git rev-parse HEAD)"
 
 ```bash
 sudo ./install.sh --uninstall           # toglie codice, job e comando; tiene report e log
-sudo ./install.sh --uninstall --purge   # cancella anche report, stato e log
+sudo ./install.sh --uninstall --purge   # cancella anche report, stato e log (non finché c'è qualcosa in quarantena)
 ```
 
 ## Cosa esce dal tuo Mac
 
-- **Verso le fonti** (cve.now, CISA, l'elenco CVE su GitHub, OSV) partono le stesse richieste generiche per tutti: il feed delle voci critiche recenti, il catalogo KEV completo, i record CVE per id presi dal registro pubblico delle modifiche, gli export completi di OSV. Niente del tuo software compare mai in un URL, in un header o nel corpo di una richiesta.
+- **Verso le fonti** (cve.now, CISA, l'elenco CVE su GitHub, OSV, due liste di hash di malware su GitHub) partono le stesse richieste generiche per tutti: il feed delle voci critiche recenti, il catalogo KEV completo, i record CVE per id presi dal registro pubblico delle modifiche, gli export completi di OSV, le liste di hash intere. Niente del tuo software compare mai in un URL, in un header o nel corpo di una richiesta.
 - **Verso i canali ufficiali, solo durante un audit:**
   - `registry.npmjs.org` riceve la richiesta dei metadati dell'unico pacchetto npm sotto audit, come li scarica `npm` stesso;
   - `api.github.com` riceve la richiesta della storia dei commit dell'unica formula Homebrew sotto audit (per il cooldown);
@@ -222,11 +264,12 @@ sudo ./install.sh --uninstall --purge   # cancella anche report, stato e log
 
 ## Verificalo tu
 
-Sono circa 4.500 righe di Python con la sola libreria standard (test esclusi), senza dipendenze. Da dove partire:
+Sono circa 8.500 righe di Python con la sola libreria standard (test esclusi), senza dipendenze. Da dove partire:
 - `vulnwatch/runner.py`: l'ordine di un run;
 - `vulnwatch/net.py`: allowlist degli host e log delle richieste;
 - `vulnwatch/apply.py`: i template fissi dei comandi;
 - `vulnwatch/audit/`: i controlli;
+- `vulnwatch/host/`: il controllo di questo Mac (`quarantine.py` è l'unica parte che sposta qualcosa);
 - `vulnwatch/selfcheck.py`: il controllo di manomissione;
 - `install.sh`.
 
@@ -236,7 +279,7 @@ Test:
 /usr/bin/python3 -I -B -m unittest discover -s tests -t . -p 'test_*.py'
 ```
 
-Vedi anche [SECURITY.md](SECURITY.md), [docs/configuration.md](docs/configuration.md) e [CONTRIBUTING.md](CONTRIBUTING.md) (in inglese).
+Vedi anche [SECURITY.md](SECURITY.md), [docs/host.md](docs/host.md), [docs/configuration.md](docs/configuration.md) e [CONTRIBUTING.md](CONTRIBUTING.md) (in inglese).
 
 ## Licenza
 

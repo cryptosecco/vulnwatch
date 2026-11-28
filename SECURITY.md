@@ -1,6 +1,6 @@
 # Security
 
-vulnwatch reads hostile data every day (vulnerability feeds whose text anyone can influence) and can upgrade software on your Mac. This page says what it defends against and the rules the code keeps.
+vulnwatch reads hostile data every day (vulnerability feeds whose text anyone can influence, and the files it examines on your Mac), can upgrade software and can move known malware into quarantine. This page says what it defends against and the rules the code keeps.
 
 ## Reporting a vulnerability
 
@@ -14,18 +14,21 @@ Please report it privately through GitHub: **Security → Report a vulnerability
 - **A source that is down, slow or lying.** Missing data must never look like "you are safe".
 - **Local tampering by non-root code.** Something running as you may try to change what the daily job does.
 - **Privacy.** The sources must not learn what you run.
+- **Hostile files on the Mac.** What `vulnwatch host` examines may be malformed, huge, a link, a pipe, named to break a report or a terminal, written to inject an agent that reads the report, or swapped while it is being checked.
 
 **Out of scope:**
 - An attacker who already has root on your Mac.
 - A compromised Apple toolchain (`/usr/bin/python3`, `git`).
-- The correctness of upstream advisories themselves.
+- The correctness of upstream advisories and hash lists themselves (quarantine has its own limits, below).
+- Malware that can lie to macOS's own tools, and anything listed under "What it cannot see" in [docs/host.md](docs/host.md).
+- Someone editing the baseline or the quarantine folder while running as you: they are in your own folder.
 
 ## Invariants
 
 These hold for every code path and are covered by tests (`tests/test_acceptance.py` exercises them end to end).
 
 1. **I1. Nothing of yours reaches the sources.**
-   - Requests to cve.now, CISA, the CVE list and OSV never depend on your inventory.
+   - Requests to cve.now, CISA, the CVE list, OSV and the malware hash lists never depend on your inventory or on what the check of this Mac finds.
    - Sync functions do not even receive it.
    - Every listed entry is fetched the same way, whether or not it concerns you.
    - Matching is local.
@@ -44,11 +47,22 @@ These hold for every code path and are covered by tests (`tests/test_acceptance.
    - The audit is repeated right before applying, so it cannot go stale between check and use.
 5. **I5. No root at runtime.**
    - Only `install.sh` uses root, to place root-owned, read-only code and configuration.
-   - The daily job and `vulnwatch apply` run as you.
+   - The daily job, `vulnwatch apply`, `vulnwatch host` and `vulnwatch restore` run as you; quarantine and restore refuse to run as root.
 6. **I6. Everything is logged.**
    - Every change goes to `~/Library/Logs/vulnwatch/actions.jsonl`, with before/after versions, the audit and a rollback hint.
    - Every HTTP request vulnwatch makes, in `run` and in `apply`, goes to `requests-<date>.log`.
    - The tools it starts (`brew`, `npm`, Google's updater) make their own requests, which are not in that log.
+7. **I7. The check of this Mac reads, and reports only codes.**
+   - Credential files are never opened; file content, command lines, environment values and headers never reach a report, a log or the state.
+   - Regular files only, with size caps, without following a link at the last step, never in the folders that make macOS ask for permission.
+   - What could not be read is listed as not examined. It is never clean and never "gone".
+   - Names found on the Mac are untrusted text, marked and inert in the report, in Markdown and in JSON.
+8. **I8. Quarantine moves only what is certain, and can always be undone.**
+   - Off unless the owner turns it on, and never in `--dev`.
+   - Only a SHA-256 in a list of malware samples, or an exact npm name and version in a MAL record that is not withdrawn. Never a heuristic.
+   - Never a system folder, never anything Apple signed or whose signature cannot be told, never a link or a file with several names, never more than 10 files in one run.
+   - One atomic rename that cannot overwrite; what was moved is checked again by its descriptor and put back if it is not what matched. No copy, no deletion.
+   - `launchctl` gets a label only if it matches a strict pattern.
 
 ## Audit checks before an upgrade
 
@@ -70,9 +84,15 @@ These hold for every code path and are covered by tests (`tests/test_acceptance.
   - cooldown from the formula's commit history;
   - no running service or process still uses the old keg.
 
+## Malware hash lists
+
+- Downloaded whole from two GitHub repositories; each file must match the Git blob hash of its commit.
+- A malformed file or a list that shrinks suddenly is refused, and the previous copy stays in use.
+- A compromised list could name a harmless file. Quarantine is reversible, capped, and never touches Apple's files; indicators from the second list are reported only.
+
 ## Tamper check
 
-Before every run and every apply, `vulnwatch selfcheck` verifies the installed copy:
+Before every run, host check, restore and apply, `vulnwatch selfcheck` verifies the installed copy:
 - every file is owned by root and is not writable by others;
 - there are no symlinks and no bytecode;
 - every file's hash matches the manifest written at install time.
