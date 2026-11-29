@@ -8,6 +8,7 @@ from unittest import mock
 
 from tests.helpers import NOW
 from tests.host_helpers import OLD, FakeHost
+from tests.timing import FOREVER, SOON
 from datetime import datetime, timedelta, timezone
 from vulnwatch.host import agents, report, runner, shell
 from vulnwatch.host.model import HostEntry
@@ -239,10 +240,10 @@ class ErrorsTest(ReportCase):
 
     def test_slow_sources_are_cut(self):
         import time
-        with mock.patch.object(runner.malhash, "sync", side_effect=lambda *a: time.sleep(30)):
+        with mock.patch.object(runner.malhash, "sync", side_effect=lambda *a: time.sleep(FOREVER)):
             t = time.monotonic()
             errors = runner.sync_lists(None, self.h.store, NOW, self.h.cfg, "/tmp", seconds=0.3)
-        self.assertLess(time.monotonic() - t, 5)
+        self.assertLess(time.monotonic() - t, SOON)
         self.assertEqual(len(errors), 1)
 
     def test_lists_are_downloaded_again_on_sundays(self):

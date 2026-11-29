@@ -1,6 +1,7 @@
-import time
 import unittest
 
+from tests.timing import SOON, assert_linear, repeated
+from vulnwatch.host import limits
 from vulnwatch.host.commands import Script, scripts, scripts_of
 
 V = {"HOME": "/h", "CLAUDE_PROJECT_DIR": "/h/app"}
@@ -81,9 +82,10 @@ class CommandsTest(unittest.TestCase):
     def test_hostile_expansions(self):
         for cmd in ("${" * 5000, "${A:-" * 3000, "${A:-}" * 3000, "a=$a$a; " * 400 + "$a", "a=/x; " + "a=$a$a; " * 100 + "$a", "$" + "{" * 100 + "}" * 100,
                     "; ".join("a=/%d" % i for i in range(400)) + "; b=$a$a$a; $b$b$b", "${A:-${A:-${A:-" * 500 + "}" * 1500):
-            t = time.monotonic()
-            self.assertLess(len(scripts(cmd, V, "/h")), 60)
-            self.assertLess(time.monotonic() - t, 2, cmd[:30])
+            with limits.limit(SOON):
+                self.assertLess(len(scripts(cmd, V, "/h")), 60)
+        for head, unit, tail in (("", "${", ""), ("", "${A:-", ""), ("", "${A:-}", ""), ("", "a=$a$a; ", "$a"), ("a=/x; ", "a=$a$a; ", "$a"), ("", "a=/x$a; ", "$a$a")):
+            assert_linear(self, lambda cmd: scripts(cmd, V, "/h"), repeated(head, unit, tail), 16_000, repr(head + unit))
 
     def test_hostile_commands(self):
         for cmd in ("(" * 5000, "'" * 4001, "sh -c " * 3000, "a" * 100_000, "$" * 5000, "\0", "bash -c \"bash -c \\\"bash -c x\\\"\"", "cd " * 5000):
