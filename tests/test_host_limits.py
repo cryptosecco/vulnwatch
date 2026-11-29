@@ -12,7 +12,7 @@ from unittest import mock
 
 from tests.host_helpers import OLD, FakeHost
 from tests.helpers import NOW
-from tests.timing import FOREVER, SOON, assert_linear, expire, repeated
+from tests.timing import FOREVER, SOON, assert_linear, expire, repeated, seconds_left
 from vulnwatch.host import agents, limits, malware
 from vulnwatch.host.agents import parse_toml
 from vulnwatch.host.fs import loads
@@ -333,16 +333,19 @@ class RunHostLimitsTest(unittest.TestCase):
 
     def test_total_deadline(self):
         from vulnwatch.host import runner
-        real = [m.check for m in runner._CHECKS]
+        real, left = [m.check for m in runner._CHECKS], []
+
+        def endless(ctx, r):
+            left.append(seconds_left())
+            time.sleep(FOREVER)
         for m in runner._CHECKS:
-            m.check = lambda ctx, r: time.sleep(FOREVER)
+            m.check = endless
         try:
-            t = time.monotonic()
-            s = self.go(check_seconds=FOREVER, agents_seconds=FOREVER, total_seconds=1)
+            s = self.go(check_seconds=15, agents_seconds=15, total_seconds=1)
         finally:
             for m, c in zip(runner._CHECKS, real):
                 m.check = c
-        self.assertLess(time.monotonic() - t, SOON)
+        self.assertTrue(len(left) <= 1 and all(x <= 1 for x in left), left)  # the first one used it all
         self.assertEqual({r.check for r in s.results if r.blind}, {m.CHECK for m in runner._CHECKS} | {"malware"})
         self.assertTrue(os.path.exists(os.path.join(self.h.cfg.state_dir, "reports", "host-2026-11-03.md")))
 
