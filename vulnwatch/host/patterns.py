@@ -198,10 +198,16 @@ class _Reading:
     """One file an agent reads: what its quotations are for."""
 
     def __init__(self, text: str, lines: Sequence[str], mentions: bool):
-        self.lines, self.mentions = lines, mentions
-        self.topic = _security_topic(text)
+        self.text, self.lines, self.mentions = text, lines, mentions
+        self._topic: Optional[bool] = None
         self.quotes: Dict[int, _Quotes] = {}
         self.paragraphs: Dict[int, bool] = {}
+
+    @property
+    def topic(self) -> bool:
+        if self._topic is None:
+            self._topic = _security_topic(self.text)
+        return self._topic
 
     def severity(self, code: str, severity: str, i: int, start: int, end: int) -> str:
         line = self.lines[i]
@@ -283,7 +289,7 @@ def scan(text: str, context: str, slashes: bool = False, mentions: bool = True) 
         starts.append(m.end())
     lines = text.split("\n")
     reading = _Reading(text, lines, mentions) if context == "prompt" else None
-    rows = [0] + [m.end() for m in _ROW_END.finditer(text)]
+    rows: List[int] = []
     hits: List[Hit] = []
     low = text.lower()
     for code, (rx, sev) in _PATTERNS.items():
@@ -293,6 +299,7 @@ def scan(text: str, context: str, slashes: bool = False, mentions: bool = True) 
         for m in rx.finditer(text):
             i = bisect.bisect_right(starts, m.start()) - 1
             if reading is None:
+                rows = rows or [0] + [m.end() for m in _ROW_END.finditer(text)]
                 row = rows[bisect.bisect_right(rows, m.start()) - 1]
                 if _comment(text[row:row + 400].lstrip(" \t"), slashes):
                     continue

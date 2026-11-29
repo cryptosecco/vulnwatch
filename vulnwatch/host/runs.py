@@ -37,7 +37,7 @@ def text_hits(ctx: HostContext, r: CheckResult, check: str, path: str, text: str
     found: Dict[str, List] = {}
     for h in scan(text, context, has_slash_comments(path), not _obeyed(path)):
         found.setdefault(h.code, []).append(h)
-    content = fingerprint_text(text)
+    content = fingerprint_text(text) if found else ""
     for code, hs in sorted(found.items()):
         severity = worst_of(h.severity for h in hs)
         severity = _BUMP.get(severity, severity) if auto else severity
