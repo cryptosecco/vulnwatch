@@ -12,7 +12,7 @@ from .grouping import group_by_item, item_key, representative
 from .i18n import t
 from .lanes import reason_text
 from .model import AuditResult, Finding, to_dict
-from .sanitize import clean_text
+from .sanitize import clean_text, defang as _defang, inert as _inert
 
 _NOTIFY_RE = re.compile(r"^[0-9A-Za-zàèéìòù ,.:·-]*$")
 _RECENT_DAYS = 30
@@ -46,16 +46,6 @@ class RunSummary:
     sources_ok: Dict[str, bool]
     auto_enabled: bool
     ignores: Dict[str, str] = field(default_factory=dict)
-
-
-def _defang(value: object, max_len: int = 500) -> str:
-    s = clean_text(value, max_len).replace("`", "'").replace("|", "/")
-    return re.sub(r"(?i)\bhttp", "hxxp", s).replace("://", "[:]//").replace("](", "] (")
-
-
-def _inert(value: object, max_len: int = 200) -> str:
-    s = _defang(value, max_len)
-    return "`%s`" % s if s else "`-`"
 
 
 def _no_data(s: RunSummary) -> bool:

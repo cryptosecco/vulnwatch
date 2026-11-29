@@ -12,12 +12,13 @@
  | cve.now     |      | what you have installed    |      | report at 07:30      |
  | CISA KEV    | ---> | is matched here, locally;  | ---> | vulnwatch apply <id> |
  | CVE records |      | upgrades are audited first |      |                      |
- | OSV         |      |                            |      |                      |
+ | OSV         |      | the Mac itself is checked  |      | host report          |
+ | hash lists  |      | too, and only reported on  |      |                      |
  +-------------+      +----------------------------+      +----------------------+
                   <----- nothing about your Mac goes back -----
 ```
 
-**A daily vulnerability check for your Mac that never tells anyone what you run.**
+**A daily check for your Mac, its software and your coding agents' environment, that never tells anyone what you run.**
 
 [![tests](https://github.com/cryptosecco/vulnwatch/actions/workflows/tests.yml/badge.svg)](https://github.com/cryptosecco/vulnwatch/actions/workflows/tests.yml) · macOS · Python standard library only · [MIT](LICENSE) · *[Leggi in italiano](README.it.md)*
 
@@ -35,6 +36,7 @@ vulnwatch does the whole check **on your Mac**:
 - Every morning at 07:30 it downloads the same public vulnerability data everyone gets and compares it locally with what you have installed.
 - It tells you what is affected, what the fix is, and the exact command to apply it after a fresh audit.
 - It starts in **shadow mode**: it reports and never changes anything on its own, until you choose to turn on automatic upgrades.
+- It also checks **the Mac itself**: what starts by itself, macOS's defences, running programs, browser extensions, known malware, and the instructions, skills, hooks and servers of your coding agents.
 
 ## What you get
 
@@ -94,6 +96,44 @@ It matches them against:
 - global npm packages;
 - copies of Node and Bun (on your PATH, or installed with nvm, volta, fnm, asdf or mise);
 - the packages pinned in your projects' lockfiles: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` and `requirements.txt`.
+
+## The check of this Mac
+
+After the vulnerability check, `vulnwatch host` looks at the machine and at the environment your coding agents work in. Tools like these see your files and run commands for you, so a line slipped into a skill or a hook is worth as much as a program.
+
+| It looks at | For example |
+|---|---|
+| what starts by itself | launch agents, cron, profiles, extensions, items inside apps |
+| macOS's defences | SIP, Gatekeeper, XProtect and its updates, FileVault, firewall |
+| programs, ports, connections | unsigned programs, programs run from temporary folders, ports open to the network |
+| browsers and privacy | extensions with broad permissions or not from the store, apps that can ask for camera and microphone |
+| agents' environment | `CLAUDE.md`, `AGENTS.md`, skills, hooks, MCP servers, git hooks: changes, injection, `curl … \| sh`, encoded commands, addresses used to steal data |
+| shell and access | startup files, SSH keys that may log in, sudo rules, new commands |
+| known malware | SHA-256 against two public lists, compared locally; npm packages that OSV calls malicious |
+| on Sundays, in depth | the hash of every executable on the PATH, the signature of every app |
+
+The first report is the baseline; from the second day you see the differences. One entry looks like this:
+
+```markdown
+- **serious** · agent hook · `aa274b183516` · new
+  - Name: [untrusted text] `PostToolUse`
+  - Where: [untrusted text] `/Users/you/Code/app/.claude/settings.json` · lines 7
+  - Why: downloads code and runs it (curl piped to a shell)
+```
+
+A report never holds the content of a file: only names, where, which line and which kind of pattern. Files with the name of a credential are counted and their text is never read (an executable with such a name is hashed like any program).
+
+**What it does not see.** It is not an antivirus and it does not ask for Full Disk Access, so it cannot read which apps may record the screen or the keyboard, nor the Login Items database. It cannot read what only root can, it never enters Documents, Desktop, Downloads, iCloud, Mail, Messages or Photos, and it does not know malware that is missing from the lists or injection and commands disguised in ways it does not expect. Its baseline, lists and quarantine are in your own folder, where a program running as you could change them: the report's head has the numbers to notice it. Every report says what could not be examined, and never calls it clean. The full list, disguises included, is in [docs/host.md](docs/host.md).
+
+**Quarantine is off.** If you set `"host": {"quarantine": true}` in `config/config.json` and reinstall, vulnwatch moves **known malware only**: a file whose hash has been in a list of malware samples for two days and that is not a Windows program, or an npm package with the exact name and version of a live MAL record that npm's lockfile says came from the public registry. In doubt it reports. It is one move to `quarantine/<date>/`, without permissions, at most ten in a day, never a deletion, never a file signed by Apple, never a suspicion. `vulnwatch restore <id>` puts it back as it was.
+
+For a malicious npm package, what moves is its folder inside `node_modules`, with what is nested in it. The rest stays to you: take its name out of `package.json` and the lockfile, or the next install brings it back; and treat the secrets its install script could read as stolen. Python packages are reported only. Details in [docs/host.md](docs/host.md#quarantine).
+
+**Your own agent folders.** vulnwatch knows `~/.claude`, `~/.claude.json`, `~/.grok`, `~/.gemini`, `~/.cursor`, `~/.agents`, `~/.config/claude`, `~/.config/opencode`, `~/.windsurf` and the same folders inside your projects. Any other agent has to be named, with its own folder, its projects' folders and its scripts ([what is read in each](docs/host.md#where-your-agents-are)):
+
+```json
+"host": {"agent_paths": ["~/.my-agent", "~/work/my-agents/*", "~/Code/*/.my-agent", "~/work/agent-hooks"]}
+```
 
 ## How it compares
 
@@ -163,8 +203,11 @@ Mode:        shadow (reports only, never applies anything on its own)
 | `vulnwatch ignore <id> --reason "…"` | hides an entry from the to-do list (it stays listed under "Ignored") |
 | `vulnwatch selfcheck` | verifies the installed copy against its manifest |
 | `vulnwatch run` | runs the daily check now |
+| `vulnwatch host` | checks this Mac now (`--deep` adds Sunday's check) |
+| `vulnwatch restore` | lists what is in quarantine; with an id, puts it back |
+| `vulnwatch accept-list <name> <number>` | accepts that a malware list has become shorter, with the number written in the report |
 
-Logs are in `~/Library/Logs/vulnwatch/`. `actions.jsonl` records every change vulnwatch made, and `requests-<date>.log` lists every HTTP request vulnwatch made (in `run` and in `apply`).
+Logs are in `~/Library/Logs/vulnwatch/`. `actions.jsonl` records every change vulnwatch made, quarantine included, and `requests-<date>.log` lists every HTTP request vulnwatch made (in `run`, `host` and `apply`). The host report is `host-<date>.md` and `.json` (local date, kept 90 days), next to the other one; `vulnwatch ignore` works on its ids too.
 
 ## Turning on the automatic lane
 
@@ -192,12 +235,14 @@ sudo ./install.sh "$(git rev-parse HEAD)"
 
 ```bash
 sudo ./install.sh --uninstall           # removes the code, the job and the command; keeps your reports and logs
-sudo ./install.sh --uninstall --purge   # also deletes reports, state and logs
+sudo ./install.sh --uninstall --purge   # also deletes reports, state and logs (not while something is in quarantine)
 ```
+
+Without `--purge`, files in quarantine stay there, but the `restore` command goes: put them back first, or see [docs/host.md](docs/host.md#quarantine).
 
 ## What leaves your Mac
 
-- **To the sources** (cve.now, CISA, the CVE list on GitHub, OSV): the same generic requests for everyone. These are the "latest critical entries" feed, the full KEV catalog, CVE records by id from the public change log, and OSV's full exports. Nothing about your software is ever in a URL, a header or a body.
+- **To the sources** (cve.now, CISA, the CVE list on GitHub, OSV, two malware hash lists on GitHub): the same generic requests for everyone. These are the "latest critical entries" feed, the full KEV catalog, CVE records by id from the public change log, OSV's full exports, and the whole hash lists (downloaded by a process of its own that has read nothing of the Mac yet). Nothing about your software is ever in a URL, a header or a body.
 - **To the official channels, during an audit only:**
   - `registry.npmjs.org` is asked for the metadata of the one npm package being audited, as `npm` itself fetches it.
   - `api.github.com` is asked for the commit history of the one Homebrew formula being audited (for the cooldown).
@@ -222,11 +267,12 @@ sudo ./install.sh --uninstall --purge   # also deletes reports, state and logs
 
 ## Audit it yourself
 
-It is about 4,500 lines of standard-library Python (tests excluded), with no dependencies. Good places to start:
+It is about 9,900 lines of standard-library Python (tests excluded), with no dependencies. Good places to start:
 - `vulnwatch/runner.py`: the order of a run;
 - `vulnwatch/net.py`: the host allowlist and request log;
 - `vulnwatch/apply.py`: the fixed command templates;
 - `vulnwatch/audit/`: the checks;
+- `vulnwatch/host/`: the check of this Mac (`quarantine.py` is the only part that moves anything);
 - `vulnwatch/selfcheck.py`: the tamper check;
 - `install.sh`.
 
@@ -236,7 +282,7 @@ Run the tests with:
 /usr/bin/python3 -I -B -m unittest discover -s tests -t . -p 'test_*.py'
 ```
 
-See also [SECURITY.md](SECURITY.md), [docs/configuration.md](docs/configuration.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+See also [SECURITY.md](SECURITY.md), [docs/host.md](docs/host.md), [docs/configuration.md](docs/configuration.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

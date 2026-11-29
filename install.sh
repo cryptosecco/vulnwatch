@@ -74,11 +74,25 @@ as_user() {
   if [ "$TEST" = 1 ]; then "$@"; else /usr/bin/sudo -u "$USER_NAME" "$@"; fi
 }
 
+quarantined() {
+  as_user find "$STATE_DIR/quarantine" -mindepth 3 -maxdepth 3 -name item -prune 2>/dev/null || true
+}
+
 own_root() {
   if [ "$TEST" != 1 ]; then /usr/sbin/chown -R root:wheel "$@"; fi
 }
 
 if [ "$MODE" = "uninstall" ]; then
+  # Quarantined files belong to the user: never deleted here, and the command that restores them must stay.
+  if [ "$PURGE" = 1 ] && [ -n "$(quarantined)" ]; then
+    echo "the quarantine still holds files: put them back with  vulnwatch restore  or delete them by hand in" >&2
+    echo "$STATE_DIR/quarantine, then run --uninstall --purge again" >&2
+    exit 1
+  fi
+  if [ -n "$(quarantined)" ]; then
+    echo "Note: files are still in quarantine in $STATE_DIR/quarantine. The restore command goes with this uninstall:" >&2
+    echo "reinstall to use it again, or read meta.json next to each item for its original path and permissions." >&2
+  fi
   if [ "$TEST" != 1 ]; then /bin/launchctl bootout "gui/$USER_UID/$LABEL" 2>/dev/null || true; fi
   rm -f "$PLIST" "$WRAPPER"
   rm -rf "$DEST"

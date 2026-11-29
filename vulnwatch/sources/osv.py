@@ -82,6 +82,7 @@ def parse_osv(doc) -> Advisory:
         published=opt_str(doc.get("published"), "published"),
         modified=opt_str(doc.get("modified"), "modified"),
         malicious=id_.startswith("MAL-"),
+        withdrawn=bool(doc.get("withdrawn")),
     )
 
 
@@ -165,6 +166,43 @@ def _incremental(fetcher, store, now, eco, cursor, limit, stats) -> None:
         done_ts = ts
     if done_ts != cursor:
         store.set_cursor("osv_" + eco, done_ts)
+
+
+def refresh_malicious(fetcher: Fetcher, store: Store, now: datetime, ecosystems: Sequence[str], tmp_dir: str,
+                      zip_max_bytes: int) -> SyncStats:
+    """Once per ecosystem: download the export again and store its MAL records with their withdrawn mark, which
+    archives made by older versions do not have. Quarantine only trusts records that carry it."""
+    stats = SyncStats("osv")
+    for eco in ecosystems:
+        if not isinstance(eco, str) or not _ECO_RE.match(eco) or store.get_cursor("osv_withdrawn_" + eco):
+            continue
+        if store.get_cursor("osv_" + eco) is not None:
+            dest = os.path.join(tmp_dir, "osv-%s-mal.zip" % eco)
+            try:
+                fetcher.download("%s/%s/all.zip" % (OSV_BASE, eco), dest, zip_max_bytes)
+                stats.fetched += 1
+                batch = []
+                with zipfile.ZipFile(dest) as z:
+                    for info in z.infolist():
+                        if not info.filename.startswith("MAL-") or not info.filename.endswith(".json") \
+                                or info.file_size > MAX_MEMBER_BYTES:
+                            continue
+                        try:
+                            batch.append(parse_osv(json.loads(z.read(info))))
+                        except (ValueError, zipfile.BadZipFile) as e:
+                            stats.errors.append(t("OSV %s: %s malformed (%s)", "OSV %s: %s malformato (%s)") % (eco, info.filename, e))
+                            continue
+                        if len(batch) >= _BATCH:
+                            store.put_advisories(batch, iso(now))
+                            stats.stored += len(batch)
+                            batch = []
+                store.put_advisories(batch, iso(now))
+                stats.stored += len(batch)
+            finally:
+                if os.path.exists(dest):
+                    os.remove(dest)
+        store.set_cursor("osv_withdrawn_" + eco, iso(now))
+    return stats
 
 
 def sync(fetcher: Fetcher, store: Store, now: datetime, ecosystems: Sequence[str], tmp_dir: str,

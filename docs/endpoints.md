@@ -76,6 +76,25 @@ Fixture: `npm/packument_leftpad.json`.
 
 Fixture: `github/commits_hello.json`.
 
+## Liste di hash di malware (verificate il 2026-11-28)
+
+| URL | Esito | Note |
+|---|---|---|
+| `https://api.github.com/repos/eset/malware-ioc/branches/master` | 200 | `commit.sha` |
+| `https://api.github.com/repos/eset/malware-ioc/git/trees/<commit>?recursive=1` | 200 | 151 file `samples.sha256`, 402 018 byte in tutto; `truncated: false` |
+| `https://raw.githubusercontent.com/eset/malware-ioc/<commit>/<file>` | 200 | Un SHA-256 per riga. 6156 hash distinti, 0 righe malformate, tutti i 151 file combaciano col loro hash blob di Git. |
+| `https://api.github.com/repos/Neo23x0/signature-base/branches/master`, `…/git/trees/<commit>?recursive=1` | 200 | Come sopra. |
+| `https://raw.githubusercontent.com/Neo23x0/signature-base/<commit>/iocs/hash-iocs.txt` | 200, 471 kB | `<hash>;<commento>`; 1262 SHA-256 (1177 distinti), 946 SHA-1, 1039 MD5: si usano solo gli SHA-256. |
+| `https://bazaar.abuse.ch/export/…`, `https://threatfox.abuse.ch/export/…`, `https://urlhaus.abuse.ch/downloads/payloads/` | **410** | Dal 21 ottobre 2026 serve una chiave personale: scartate. |
+| `https://objective-see.org/malware.json` | 200, 64 kB | 152 SHA-256 di malware per Mac, ma nessuna licenza dichiarata: scartata. |
+| `https://database.clamav.net/daily.cvd`, `…/main.cvd` | **403** | Solo per l'aggiornatore di ClamAV: scartati. |
+
+`api.github.com` senza autenticazione accetta 60 richieste all'ora: le due liste ne usano 2 al giorno quando non cambia nulla, 4 quando cambiano entrambe e la domenica, quando si riscaricano da capo.
+
+Nei README di ESET 15 file di queste liste sono detti puliti o legittimi (VLC, ProcDump, plink, un componente di Office, stub di antivirus, un driver…): il codice li esclude per SHA-256 (verificati sul commit `8921a81`).
+
+Perché queste due e non altre: [host.it.md](host.it.md).
+
 ## Brew (locale)
 
 - **`brew info --json=v2 <formula>`:** `formulae[0]` contiene:

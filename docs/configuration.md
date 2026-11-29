@@ -2,7 +2,7 @@
 
 `./setup.sh` writes `config/config.json` for you. Edit it when you want to change something, then reinstall with `sudo ./install.sh "$(git rev-parse HEAD)"`: the installed copy is root-owned, so changes in your clone take effect only when you reinstall. The file is git-ignored, so your repo stays clean.
 
-The loader is strict. An unknown key, a missing key or a wrong type stops the job with a clear message (`vulnwatch status` and the notification show it). Paths may start with `~`. Every key is required except `language`.
+The loader is strict. An unknown key, a missing key or a wrong type stops the job with a clear message (`vulnwatch status` and the notification show it). Paths may start with `~`. Every key is required except `language` and `host`.
 
 ## What you are likely to change
 
@@ -29,11 +29,22 @@ The loader is strict. An unknown key, a missing key or a wrong type stops the jo
 | `google_updater` | path | Google's updater, used by `vulnwatch apply` for Chrome. |
 | `chrome_team_id` | string | The Apple Team ID expected on Chrome's signature (`EQHXZ8M8AV`). |
 
+## The check of this Mac
+
+The `host` object controls [the check of this Mac](host.md). Every key in it is optional.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `host.enabled` | bool | `true` | Run the check of this Mac after the daily vulnerability check. |
+| `host.quarantine` | bool | `false` | `true` = move known malware (certain cases only) into quarantine. `false` = report it and move nothing. |
+| `host.agent_paths` | list of paths | `[]` | More places of your agents: folders laid out like `~/.claude`, folders of scripts, or single files. Globs are allowed, for example `["~/.my-agent", "~/work/my-agents/*", "~/Code/*/.my-agent"]`. [What is read in each](host.md#where-your-agents-are). |
+| `host.bin_dirs` | list of paths | `[]` | More folders of commands to watch, besides `/usr/local/bin`, `/opt/homebrew/bin`, `~/.local/bin` and similar. |
+
 ## Sources and limits (leave as is unless you know why)
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `cooldown_hours` | int | `48` | A release must be at least this old before it is applied (`--accept-fresh` overrides it for one apply). |
+| `cooldown_hours` | int | `48` | A release must be at least this old before it is applied (`--accept-fresh` overrides it for one apply), and a malware hash must have been in the list for as long before a file is moved to quarantine. |
 | `backfill_days` | int | `90` | How far back the first run reads cve.now. |
 | `max_records_per_run` | int | `3000` | At most this many CVE records are downloaded per run; the rest stays queued for the next day. |
 | `min_request_interval` | number | `0.2` | Seconds between any two requests. |
@@ -45,12 +56,12 @@ The loader is strict. An unknown key, a missing key or a wrong type stops the jo
 | `log_dir` | path | `~/Library/Logs/vulnwatch` | Logs, the request log and `actions.jsonl`. |
 | `aliases_file` | path | `aliases.json` | Maps advisory vendor/product names to installed software (relative to the config folder). |
 
-## Exit codes of `vulnwatch run`
+## Exit codes of `vulnwatch run` and `vulnwatch host`
 
 | Code | Meaning |
 |---|---|
-| 0 | Done (the report says whether every source answered). |
+| 0 | Done (the report says whether every source answered and what could not be examined). |
 | 1 | Invalid configuration or wrong user. |
 | 2 | Suspected tampering: the installed copy does not match its manifest; nothing was fetched or applied. |
-| 3 | No data, or the inventory failed. |
-| 4 | Another run is still in progress. |
+| 3 | No data, or the inventory failed; for `host`, the check failed or was stopped at its deadline. |
+| 4 | Another run is still in progress (`host` and `restore` have a lock of their own, so they never keep `run` waiting). |

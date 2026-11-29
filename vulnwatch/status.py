@@ -4,11 +4,12 @@ import os
 from typing import Callable, List, Optional
 
 from .config import Config
+from .host.runner import reports as host_reports
 from .i18n import t
 from .selfcheck import verify
 
 LABEL = "local.vulnwatch"
-_SUMMARY_PREFIXES = ("Summary per item:", "Riepilogo per elemento:")
+_SUMMARY_PREFIXES = ("Summary per item:", "Riepilogo per elemento:", "Host summary:", "Riepilogo macchina:")
 
 
 def _summary_line(report_path: str) -> Optional[str]:
@@ -59,12 +60,22 @@ def status_lines(cfg: Config, install_root: str, plist: str, run, uid: int, stor
         out.append(t("First run:   the first download takes about 2 hours; you get a notification when the report is ready.",
                      "Primo run:   il primo download dura circa 2 ore; arriva una notifica quando il report è pronto."))
 
-    reports = sorted(glob.glob(os.path.join(cfg.state_dir, "reports", "*.md")))
+    reports = sorted(glob.glob(os.path.join(cfg.state_dir, "reports", "[0-9]*.md")))
     if reports:
         out.append(t("Report:      %s", "Report:      %s") % reports[-1])
         line = _summary_line(reports[-1])
         if line:
             out.append("             " + line)
+    hosts = host_reports(os.path.join(cfg.state_dir, "reports"))
+    if hosts:
+        out.append(t("Host report: %s", "Macchina:    %s") % hosts[-1])
+        line = _summary_line(hosts[-1])
+        if line:
+            out.append("             " + line)
+    if cfg.host.enabled:
+        out.append(t("Quarantine:  %s", "Quarantena:  %s") % (
+            t("on (only known malware is moved)", "accesa (si sposta solo il malware noto)") if cfg.host.quarantine else
+            t("off (nothing is moved)", "spenta (non si sposta niente)")))
     out.append(t("Mode:        automatic lane on (green audits are applied for homebrew/core formulae and npm globals)",
                  "Modalità:    corsia automatica accesa (si applicano gli audit verdi di formule homebrew/core e npm globali)")
                if cfg.auto_apply else

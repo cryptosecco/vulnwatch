@@ -34,6 +34,12 @@
   "state_dir": "~/Library/Application Support/vulnwatch",
   "log_dir": "~/Library/Logs/vulnwatch",
   "aliases_file": "aliases.json",
+  "host": {
+    "enabled": true,
+    "quarantine": false,
+    "agent_paths": [],
+    "bin_dirs": []
+  },
   "lockfile_roots": [
     "~/Code"
   ],

@@ -36,6 +36,7 @@ class Advisory:
     published: Optional[str]
     modified: Optional[str]
     malicious: bool
+    withdrawn: Optional[bool] = None  # None: stored before this was recorded, so nothing certain can rest on it
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,7 @@ def advisory_from_dict(d: dict) -> Advisory:
         published=d.get("published"),
         modified=d.get("modified"),
         malicious=bool(d.get("malicious", False)),
+        withdrawn=d.get("withdrawn"),
     )
 
 
