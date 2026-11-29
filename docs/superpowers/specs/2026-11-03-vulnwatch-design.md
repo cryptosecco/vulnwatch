@@ -260,7 +260,7 @@ Le procedure delle istruzioni vengono dalle note in memoria. Template eseguibili
 ## Test di accettazione
 
 1. **I1:** due inventari diversi producono log di rete identici.
-2. **Iniezione:** advisory con `curl … | sh`, escape ANSI, bidi e link. Non finiscono mai in un comando e nel report sono neutralizzati.
+2. **Iniezione:** advisory con `curl … \| sh`, escape ANSI, bidi e link. Non finiscono mai in un comando e nel report sono neutralizzati.
 3. **Dati avvelenati:** "fixed in" falso o URL falso non cambiano cosa si installa né da dove.
 4. **Audit rosso**, ognuno con motivo nel report:
    - release più giovane del cooldown;

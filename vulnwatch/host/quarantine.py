@@ -18,7 +18,7 @@ from ..sources import iso
 from . import limits
 from .context import HostContext
 from .fs import HASH_MAX, ReadError, loads, open_regular, read_text, real_path, sha256_fd, under
-from .model import Target
+from .model import Target, local_date
 from .sign import forbidden_path
 
 MAX_PER_DAY = 10
@@ -311,7 +311,7 @@ def _quarantine(ctx: HostContext, t: Target, rec: dict, log: ActionLog) -> None:
         _not_apple(ctx, path)
         if st.S_ISDIR(info.st_mode) and not _same_volume(ctx, info):
             raise Refused("other_volume")
-        folder = _folder(ctx, ctx.now.strftime("%Y-%m-%d"), t.entry_id)
+        folder = _folder(ctx, local_date(ctx.now), t.entry_id)
         qfd = _open_dir(folder)
         tree = _tree(path) if t.package else ""
         meta = {"id": t.entry_id, "status": "moving", "path": path, "mode": st.S_IMODE(info.st_mode), "ino": info.st_ino,
@@ -375,7 +375,7 @@ def _discard(folder: str) -> None:
 def _used_today(ctx: HostContext) -> int:
     """Everything moved today by any run, put back or not."""
     try:
-        return sum(1 for n in os.listdir(os.path.join(_base(ctx), ctx.now.strftime("%Y-%m-%d"))) if _FOLDER.match(n))
+        return sum(1 for n in os.listdir(os.path.join(_base(ctx), local_date(ctx.now))) if _FOLDER.match(n))
     except OSError:
         return 0
 

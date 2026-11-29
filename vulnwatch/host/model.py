@@ -2,6 +2,7 @@
 import dataclasses
 import hashlib
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Dict, Iterable, List, Optional, Tuple
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
@@ -11,6 +12,11 @@ PER_FILE = 200
 PER_CHECK = {"info": 10_000, "low": 1000, "medium": 1000, "high": 1000, "critical": 1000}
 UNSEEN = 1000
 _NAME, _KEY, _DETAIL, _PATH = 300, 1500, 400, 4096
+
+
+def local_date(now: datetime) -> str:
+    """The date in every name: reports, baseline, quarantine folders. The local one, as for Sunday."""
+    return now.astimezone().strftime("%Y-%m-%d")
 
 
 def at_least(severity: str, floor: str) -> bool:

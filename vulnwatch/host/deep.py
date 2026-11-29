@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Tuple
 
 from .common import blind, guarded, run_steps
 from .context import HostContext
-from .fs import ReadError, list_dir, read_bytes, real_path
+from .fs import ReadError, list_dir, read_bytes, real_path, under, walk
 from .malware import compare
 from .model import CheckResult, HostEntry, Target
 from .sign import CODESIGN, system_path
@@ -16,6 +16,7 @@ from .redact import digest
 CHECK = "deep"
 BUDGET = 1800.0
 _APP_TIMEOUT = 180
+APP_SECONDS = _APP_TIMEOUT + 150  # the whole verification of one application, its wrapper included
 _SEVERITY = {"unsigned": "medium", "untrusted": "medium", "invalid": "high", "adhoc": "low"}
 
 
@@ -52,7 +53,7 @@ def _apps(ctx: HostContext, r: CheckResult, deadline: float, mains: List[str]) -
             main = _main_executable(app.path)
             if main:
                 mains.append(main)
-            guarded(r, "app_signature", app.path, _signature, ctx, r, app.name, app.path)
+            guarded(r, "app_signature", app.path, _signature, ctx, r, app.name, app.path, seconds=APP_SECONDS)
 
 
 def _main_executable(app: str) -> str:
@@ -67,19 +68,42 @@ def _main_executable(app: str) -> str:
     return p if os.path.isfile(p) else ""
 
 
-def _signature(ctx: HostContext, r: CheckResult, name: str, path: str) -> None:
+def _verified(ctx: HostContext, path: str) -> Tuple[str, str]:
     sig = ctx.signer.signature(path)
-    if sig.state in ("apple", "team"):
-        # Now the whole bundle, resources included: it takes longer and only happens here.
-        full = ctx.run([CODESIGN, "--verify", path], timeout=_APP_TIMEOUT)
-        state = sig.state if full.returncode == 0 else "invalid" if full.returncode == 1 else "unknown"
-    else:
-        state = sig.state
+    if sig.state not in ("apple", "team"):
+        return sig.state, sig.team
+    # Now the whole bundle, resources included: it takes longer and only happens here.
+    full = ctx.run([CODESIGN, "--verify", path], timeout=_APP_TIMEOUT)
+    return sig.state if full.returncode == 0 else "invalid" if full.returncode == 1 else "unknown", sig.team
+
+
+def _wrapped(ctx: HostContext, app: str) -> str:
+    """The executable kept elsewhere that an application is only a link to, or "": it has an Info.plist and nothing else."""
+    found = [(what, os.path.relpath(p, app)) for what, p in walk(app, ctx.guard, 4, 20)]
+    links = [rel for what, rel in found if os.path.islink(os.path.join(app, rel))]
+    if len(links) != 1 or os.path.dirname(links[0]) != "Contents/MacOS" or {rel for _, rel in found} - {links[0], "Contents/Info.plist", "Contents/PkgInfo"}:
+        return ""
+    target = _main_executable(app)
+    if not target or target != real_path(os.path.join(app, links[0])) or under(target, real_path(app)) or ctx.guard.blocked(target):
+        return ""
+    return target
+
+
+def _signature(ctx: HostContext, r: CheckResult, name: str, path: str) -> None:
+    state, team = _verified(ctx, path)
+    if state not in ("apple", "team"):
+        target = _wrapped(ctx, path)
+        if target:
+            inner, team_ = _verified(ctx, target)
+            if inner in ("apple", "team"):
+                r.entries.append(HostEntry(CHECK, "app_signature", ctx.show(path), "low", name, path, digest("wrapper", inner, team_, ctx.stable(target)),
+                                           ("app_wrapper",), detail=(("team", team_), ("target", ctx.show(target)))))
+                return
     if state == "unknown":
         r.unseen.append(("app_signature", path, "command"))
         return
-    r.entries.append(HostEntry(CHECK, "app_signature", ctx.show(path), _SEVERITY.get(state, "info"), name, path, digest(state, sig.team),
-                               ("sign_" + state,) if state in _SEVERITY else (), detail=(("team", sig.team),) if sig.team else ()))
+    r.entries.append(HostEntry(CHECK, "app_signature", ctx.show(path), _SEVERITY.get(state, "info"), name, path, digest(state, team),
+                               ("sign_" + state,) if state in _SEVERITY else (), detail=(("team", team),) if team else ()))
 
 
 def check(ctx: HostContext, r: Optional[CheckResult] = None, targets: Optional[List[Target]] = None) -> Tuple[CheckResult, List[Target]]:

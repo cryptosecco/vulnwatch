@@ -1,12 +1,15 @@
 """Helpers shared by the checks."""
 import os
-from typing import Callable, Iterable, List, Tuple
+import plistlib
+import re
+from typing import Callable, Iterable, List, Optional, Tuple
 
 from . import limits
 from .context import HostContext
-from .fs import ReadError, read_head, under
+from .fs import ReadError, loads, read_head, under
 from .model import CheckResult, at_least
 
+PLUTIL = "/usr/bin/plutil"
 _MACHO = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbf"}
 _PLACE_SEVERITY = {"temp": "high", "downloads": "high", "shared": "high", "volume": "medium", "protected": "medium",
                    "hidden": "medium"}
@@ -61,6 +64,30 @@ def on_disk(ctx: HostContext, r: CheckResult, kind: str, path: str) -> bool:
     return os.path.exists(path)
 
 
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def read_plist(ctx: HostContext, path: str, data: bytes) -> Optional[dict]:
+    """A property list as launchd reads it: what Python refuses (control characters, an old format) goes through plutil."""
+    try:
+        doc = plistlib.loads(data)
+    except Exception:  # noqa: BLE001 - plistlib raises many things on hostile input
+        doc = None
+    if isinstance(doc, dict):
+        return doc
+    for form in ("xml1", "json"):  # the second one only for what not even plutil can write as XML
+        r = ctx.run([PLUTIL, "-convert", form, "-o", "-", "--", path], timeout=15)
+        if r.returncode != 0 or not r.stdout:
+            continue
+        try:
+            doc = loads(r.stdout) if form == "json" else plistlib.loads(_CONTROL.sub("\ufffd", r.stdout).encode("utf-8", "replace"))
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(doc, dict):
+            return doc
+    return None
+
+
 def _dev_tool(ctx: HostContext, path: str) -> bool:
     return any(under(path, ctx.user(d)) for d in _DEV_HIDDEN)
 
@@ -81,10 +108,10 @@ def run_steps(r: CheckResult, steps: List[Tuple[str, Callable[[], None]]]) -> No
             r.blind = True
 
 
-def guarded(r: CheckResult, kind: str, path: str, fn: Callable, *args):
+def guarded(r: CheckResult, kind: str, path: str, fn: Callable, *args, seconds: float = limits.PROGRAM):
     """One broken file must not blind a step. What was known about it yesterday is kept."""
     try:
-        return limits.timed(limits.PROGRAM, fn, *args)
+        return limits.timed(seconds, fn, *args)
     except ReadError as e:
         if e.reason != "missing":
             r.unseen.append((kind, path, e.reason))

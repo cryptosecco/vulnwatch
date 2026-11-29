@@ -136,13 +136,13 @@ class HostCommandTest(CliCase):
         self.killed = True
         code, _ = self.main("host")
         self.assertEqual(code, 3)
-        with open(os.path.join(self.state, "reports", "host-%s.json" % cli.datetime.now(cli.timezone.utc).strftime("%Y-%m-%d"))) as f:
+        with open(os.path.join(self.state, "reports", "host-%s.json" % cli.datetime.now().strftime("%Y-%m-%d"))) as f:
             doc = json.load(f)
         self.assertEqual((doc["stopped"], doc["entries"], set(doc["checks"].values())), (True, [], {"failed"}))
         self.assertTrue(any("stopped" in n for n in self.notes))
 
     def test_killed_after_a_first_report(self):
-        day = cli.datetime.now(cli.timezone.utc).strftime("%Y-%m-%d")
+        day = cli.datetime.now().strftime("%Y-%m-%d")
         for ext, text in (("md", "# vulnwatch host\n\nsomething found\n"), ("json", '{"entries": [1], "deep": "running"}')):
             self.h.put("home/Library/Application Support/vulnwatch/reports/host-%s.%s" % (day, ext), text)
         self.killed = True
@@ -155,7 +155,7 @@ class HostCommandTest(CliCase):
             self.assertEqual(json.load(f), {"entries": [1], "deep": "running", "stopped": True, "stopped_why": "deadline"})
 
     def test_ended_by_itself_before_finishing(self):
-        day = cli.datetime.now(cli.timezone.utc).strftime("%Y-%m-%d")
+        day = cli.datetime.now().strftime("%Y-%m-%d")
         for cmd in ("run", "host"):
             for code in (-9, -11, 1, 2, 5, 127):
                 for n in self.files():
@@ -175,7 +175,7 @@ class HostCommandTest(CliCase):
                 self.assertEqual(len([n for n in self.notes if "ended before" in n]), 1, self.notes)
 
     def test_ended_after_an_earlier_report(self):
-        day = cli.datetime.now(cli.timezone.utc).strftime("%Y-%m-%d")
+        day = cli.datetime.now().strftime("%Y-%m-%d")
         for doc in ('{"entries": [1]}', "[]", "{", "\x00"):
             for ext, text in (("md", "# vulnwatch host\n\nsomething found\n"), ("json", doc)):
                 self.h.put("home/Library/Application Support/vulnwatch/reports/host-%s.%s" % (day, ext), text)

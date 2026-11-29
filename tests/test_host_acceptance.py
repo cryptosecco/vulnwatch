@@ -54,6 +54,7 @@ class Scenario(unittest.TestCase):
     def extension(self, name, perms, ext=EXT, location=1, update=STORE):
         base = AS + "Google/Chrome/"
         self.h.put(base + "Local State", "{}")
+        os.makedirs(self.h.path("root/Applications/Google Chrome.app"), exist_ok=True)
         self.h.put(base + "Default/Extensions/%s/1.0_0/manifest.json" % ext,
                    {"name": name, "version": "1.0", "update_url": update, "permissions": perms})
         p = self.h.path(base + "Default/Secure Preferences")

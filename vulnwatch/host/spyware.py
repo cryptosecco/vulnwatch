@@ -8,8 +8,8 @@ from typing import Dict, Iterator, List, Optional, Tuple
 from ..sanitize import clean_text
 from .common import blind, guarded, on_disk, program_reasons, run_steps, worst_of
 from .context import HostContext
-from .fs import ReadError, list_dir, loads, read_bytes, real_path
-from .model import CheckResult, HostEntry
+from .fs import ReadError, fold, list_dir, loads, read_bytes, real_path
+from .model import SEVERITIES, CheckResult, HostEntry
 from .redact import digest, safe_url
 
 CHECK = "spyware"
@@ -32,6 +32,28 @@ _TCC = {"kTCCServiceScreenCapture": "screen", "kTCCServiceListenEvent": "keyboar
         "kTCCServiceSystemPolicyAllFiles": "full disk"}
 _DECLARED = (("NSCameraUsageDescription", "camera"), ("NSMicrophoneUsageDescription", "microphone"),
              ("NSAppleEventsUsageDescription", "automation"), ("NSSpeechRecognitionUsageDescription", "speech"))
+
+
+# Where a browser's data are -> its application. Of the others nothing is said.
+_APPS = {"Google/Chrome": "Google Chrome.app", "Google/Chrome Beta": "Google Chrome Beta.app", "Google/Chrome Canary": "Google Chrome Canary.app",
+         "BraveSoftware/Brave-Browser": "Brave Browser.app", "Microsoft Edge": "Microsoft Edge.app", "Arc/User Data": "Arc.app",
+         "Dia/User Data": "Dia.app", "Comet": "Comet.app", "Vivaldi": "Vivaldi.app", "Chromium": "Chromium.app",
+         "com.operasoftware.Opera": "Opera.app"}
+
+
+def _installed(ctx: HostContext, browser: str) -> bool:
+    """False only when its application is known, and every folder of applications was looked at and does not have it."""
+    app = _APPS.get(browser)
+    if app is None:
+        return True
+    for d in dict.fromkeys(list(ctx.cfg.app_dirs) + [ctx.sys("/Applications"), ctx.user("Applications")]):
+        try:
+            if any(fold(e.name) == fold(app) for e in list_dir(d)):
+                return True
+        except ReadError as e:
+            if e.reason != "missing":
+                return True
+    return False
 
 
 def _strings(v) -> List[str]:
@@ -173,6 +195,9 @@ def _extension(ctx: HostContext, r: CheckResult, where: str, ext_root: str, ext_
     perms = _permissions(manifest, pref)
     update = manifest.get("update_url") if isinstance(manifest.get("update_url"), str) else ""
     reasons = _reasons(perms, location, update, known is None)
+    if any(sev != "info" for _, sev in reasons) and not _installed(ctx, where.split("|")[0]):
+        # Nothing runs it while the browser is not there: still shown, one step milder.
+        reasons = [(code, SEVERITIES[max(SEVERITIES.index(sev) - 1, 0)]) for code, sev in reasons] + [("browser_gone", "low")]
     r.entries.append(HostEntry(
         CHECK, "extension", "%s|%s" % (where, ext_id), worst_of(s for _, s in reasons), clean_text(_name(manifest, folder) or ext_id, 120),
         folder, digest(location, safe_url(update), *perms), tuple(x for x, _ in reasons),

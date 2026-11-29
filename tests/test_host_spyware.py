@@ -24,8 +24,10 @@ class SpywareTest(unittest.TestCase):
         self.ctx = self.h.ctx()
         return spyware.check(self.ctx)
 
-    def browser(self, base="Google/Chrome", exts=(), profile="Default"):
+    def browser(self, base="Google/Chrome", exts=(), profile="Default", installed=True):
         root = AS + base
+        if installed:
+            os.makedirs(self.h.path("root/Applications/Google Chrome.app"), exist_ok=True)
         self.h.put(root + "/Local State", "{}")
         settings = {}
         for ext_id, loc, manifest in exts:
@@ -62,6 +64,36 @@ class SpywareTest(unittest.TestCase):
         self.assertIn("ext_sideloaded", got[IDS[1]].reasons)
         self.assertEqual(got[IDS[2]].severity, "high")
         self.assertIn("ext_policy", got[IDS[2]].reasons)
+
+    def test_browser_that_is_not_installed_any_more(self):
+        self.browser(exts=[(IDS[0], 3, self.ext(permissions=["debugger"]))], installed=False)
+        self.browser("SomeNewBrowser", exts=[(IDS[0], 3, self.ext(permissions=["debugger"]))], installed=False)  # nobody knows its application
+        os.makedirs(self.h.path("root/Applications/Other.app"))
+        got = {dict(e.detail)["browser"]: e for e in by_kind(self.check(), "extension")}
+        gone, unknown = got["Google/Chrome"], got["SomeNewBrowser"]
+        order = ("info", "low", "medium", "high")
+        self.assertEqual(order.index(unknown.severity) - order.index(gone.severity), 1)
+        self.assertEqual(set(gone.reasons) - set(unknown.reasons), {"browser_gone"})
+        # Back, or in the owner's own Applications folder: as serious as before, and a change.
+        for where in ("root/Applications/Google Chrome.app", "home/Applications/Google Chrome.app"):
+            os.makedirs(self.h.path(where))
+            e = {dict(x.detail)["browser"]: x for x in by_kind(self.check(), "extension")}["Google/Chrome"]
+            self.assertEqual((e.severity, "browser_gone" in e.reasons), (unknown.severity, False), where)
+            os.rmdir(self.h.path(where))
+
+    def test_a_browser_is_not_called_gone_when_nobody_looked(self):
+        self.browser(exts=[(IDS[0], 3, self.ext())], installed=False)
+        d = self.h.path("root/Applications")
+        os.makedirs(d, exist_ok=True)
+        os.chmod(d, 0)
+        try:
+            self.assertNotIn("browser_gone", by_kind(self.check(), "extension")[0].reasons)
+        finally:
+            os.chmod(d, 0o755)
+
+    def test_an_ordinary_extension_stays_information(self):
+        self.browser(exts=[(IDS[0], 1, self.ext())], installed=False)
+        self.assertEqual(by_kind(self.check(), "extension")[0].severity, "info")
 
     def test_built_in_components_are_skipped(self):
         self.browser(exts=[(IDS[0], 5, self.ext(update_url=None)), (IDS[1], 10, self.ext(update_url=None))])

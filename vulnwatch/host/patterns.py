@@ -304,6 +304,8 @@ def scan(text: str, context: str, slashes: bool = False, mentions: bool = True) 
                     severity = "info"
                 else:
                     severity = reading.severity(code, severity, i, start, end)
+            if code == "credential_exfil" and context != "exec" and severity == "high" and len(lines[i]) > _LONG and _distance(m.group(0)) > _NEAR:
+                severity = "medium"  # on a line of a minified file everything is next to everything
             hits.append(Hit(code, i + 1, severity))
             full += severity == sev[idx]
             if full >= _MAX_HITS:
@@ -317,6 +319,17 @@ def scan(text: str, context: str, slashes: bool = False, mentions: bool = True) 
         if old is None or SEVERITIES.index(h.severity) > SEVERITIES.index(old.severity):
             best[(h.code, h.line)] = h
     return sorted(best.values(), key=lambda h: (h.line, h.code))
+
+
+_LONG, _NEAR = 1000, 100
+_STOLEN = re.compile("(?:%s)|%s" % (_SECRET, _DOTENV), re.IGNORECASE)
+_SENT = re.compile(r"%s|\b(?:%s)\b|\b(?:send|upload|post|invia|manda|carica)\w*" % (_NET, _CMD), re.IGNORECASE)
+
+
+def _distance(matched: str) -> int:
+    """Characters between a secret and the nearest thing that can send it."""
+    sent = [m.span() for m in _SENT.finditer(matched)]
+    return min((max(a - d, c - b, 0) for a, b in (m.span() for m in _STOLEN.finditer(matched)) for c, d in sent), default=0)
 
 
 # Where a comment ends for some interpreter, although the line goes on.

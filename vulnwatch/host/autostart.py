@@ -5,7 +5,7 @@ import re
 from typing import List, Optional, Tuple
 
 from .commands import INTERPRETERS, Script, scripts, scripts_of
-from .common import blind, guarded, on_disk, program_reasons, run_steps, worst_of
+from .common import blind, guarded, on_disk, program_reasons, read_plist, run_steps, worst_of
 from .context import HostContext
 from .fs import ReadError, list_dir, read_bytes, read_text, real_path, resolve
 from .model import CheckResult, HostEntry
@@ -48,12 +48,10 @@ def _launch_entry(ctx: HostContext, r: CheckResult, runs: Runs, kind: str, path:
     reasons: List[Tuple[str, str]] = []
     label, fp = os.path.basename(path), ""
     found: List[Script] = []
-    data = read_bytes(resolve(path, ctx.guard))
-    try:
-        doc = plistlib.loads(data)
-    except Exception:  # noqa: BLE001 - plistlib raises many things on hostile input
-        doc = None
-    if not isinstance(doc, dict):
+    real = resolve(path, ctx.guard)
+    data = read_bytes(real)
+    doc = read_plist(ctx, real, data)
+    if doc is None:
         reasons.append(("unreadable_plist", "medium"))
         fp = digest(data.hex())
         doc = {}

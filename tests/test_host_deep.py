@@ -2,9 +2,10 @@ import hashlib
 import os
 import plistlib
 import unittest
+from unittest import mock
 
 from tests.host_helpers import CODESIGN, OLD, FakeHost, by_kind, done
-from vulnwatch.host import deep
+from vulnwatch.host import deep, limits
 
 BAD = b"#!/bin/sh\necho harmless test file\n"
 
@@ -60,6 +61,73 @@ class DeepTest(unittest.TestCase):
         # The whole bundle is verified, resources included.
         full = [c for c in self.h.mac.ran(CODESIGN, "--verify") if c[-1].endswith("Good.app")]
         self.assertTrue(any("--ignore-resources" not in c for c in full))
+
+    def wrapper(self, name="Tool", sign="ABCDE12345", own="invalid", inside=()):
+        """An application that is only a link to an executable kept elsewhere."""
+        target = self.h.put("root/opt/homebrew/Cellar/%s/1/bin/%s" % (name, name), b"\xcf\xfa\xed\xfe", 0o755)
+        self.h.mac.sign[target] = sign
+        a = self.h.path("root/Applications/%s.app" % name)
+        self.h.put("root/Applications/%s.app/Contents/Info.plist" % name, plistlib.dumps({"CFBundleExecutable": name}))
+        os.makedirs(a + "/Contents/MacOS")
+        os.symlink(target, a + "/Contents/MacOS/" + name)
+        for rel in inside:
+            self.h.put("root/Applications/%s.app/Contents/%s" % (name, rel), "x")
+        self.h.mac.sign[a] = own
+        return a, target
+
+    def state(self, a):
+        return [(e.severity, e.reasons) for e in by_kind(self.check()[0], "app_signature") if e.path == a]
+
+    def test_a_wrapper_around_a_signed_program(self):
+        for n, own in enumerate(("invalid", "unsigned", "untrusted", "adhoc", "error")):
+            a, target = self.wrapper("W%d" % n, own=own)
+            self.assertEqual(self.state(a), [("low", ("app_wrapper",))], own)
+            e = [x for x in by_kind(self.check()[0], "app_signature") if x.path == a][0]
+            self.assertEqual(dict(e.detail), {"team": "ABCDE12345", "target": self.ctx.show(target)})
+
+    def test_a_wrapper_around_something_else_is_what_it_is(self):
+        for n, (sign, inside) in enumerate((("unsigned", ()), ("adhoc", ()), ("invalid", ()), ("untrusted", ()), ("error", ()),
+                                            ("ABCDE12345", ("MacOS/other",)), ("ABCDE12345", ("Resources/x.sh",)), ("ABCDE12345", ("Frameworks/y",)))):
+            a, _ = self.wrapper("W%d" % n, sign=sign, inside=inside)
+            self.assertEqual(self.state(a), [("high", ("sign_invalid",))], (sign, inside))
+
+    def test_a_change_of_target_is_a_change(self):
+        a, target = self.wrapper()
+        one = [x.fingerprint for x in by_kind(self.check()[0], "app_signature") if x.path == a]
+        self.h.mac.sign[target] = "ZZZZZ99999"
+        two = [x.fingerprint for x in by_kind(self.check()[0], "app_signature") if x.path == a]
+        other = self.h.put("root/opt/other/Tool", b"\xcf\xfa\xed\xfe", 0o755)
+        self.h.mac.sign[other] = "ZZZZZ99999"
+        os.unlink(a + "/Contents/MacOS/Tool")
+        os.symlink(other, a + "/Contents/MacOS/Tool")
+        three = [x.fingerprint for x in by_kind(self.check()[0], "app_signature") if x.path == a]
+        self.assertEqual(len({one[0], two[0], three[0]}), 3)
+
+    def test_a_link_inside_the_bundle_is_no_wrapper(self):
+        a = self.h.path("root/Applications/In.app")
+        self.h.put("root/Applications/In.app/Contents/Info.plist", plistlib.dumps({"CFBundleExecutable": "In"}))
+        real = self.h.put("root/Applications/In.app/Contents/MacOS/real", b"\xcf\xfa\xed\xfe", 0o755)
+        os.symlink("real", a + "/Contents/MacOS/In")
+        self.h.mac.sign.update({a: "invalid", real: "ABCDE12345"})
+        self.assertEqual(self.state(a), [("high", ("sign_invalid",))])
+
+    def test_a_wrapper_into_a_protected_folder(self):
+        a, target = self.wrapper()
+        p = self.h.put("home/Documents/Tool", b"\xcf\xfa\xed\xfe", 0o755)
+        self.h.mac.sign[p] = "ABCDE12345"
+        os.unlink(a + "/Contents/MacOS/Tool")
+        os.symlink(p, a + "/Contents/MacOS/Tool")
+        self.assertEqual(self.state(a), [("high", ("sign_invalid",))])
+        self.assertEqual([c for c in self.h.mac.calls if p in c], [])
+
+    def test_a_big_application_has_the_time_it_needs(self):
+        self.assertGreater(deep.APP_SECONDS, deep._APP_TIMEOUT + 4 * 30)
+        a, _ = self.wrapper("Slow", own="ABCDE12345")
+        seen = []
+        real = limits.timed
+        with mock.patch.object(limits, "timed", lambda seconds, fn, *args: seen.append(seconds) or real(seconds, fn, *args)):
+            self.check()
+        self.assertIn(deep.APP_SECONDS, seen)
 
     def test_change_of_developer_is_a_change(self):
         self.app("Good", "ABCDE12345")

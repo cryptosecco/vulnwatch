@@ -13,7 +13,7 @@ from ..store import Store
 from . import agents, autostart, baseline, deep as deep_mod, defenses, limits, malware, processes, quarantine, shell, spyware
 from .context import HostContext
 from .fs import under
-from .model import CheckResult, HostSummary, Target
+from .model import CheckResult, HostSummary, Target, local_date
 from .report import notification_text, prune, write_report
 
 _CHECKS = (autostart, defenses, processes, spyware, agents, shell)
@@ -61,7 +61,7 @@ def _run(r: CheckResult, fn: Callable[[], object], seconds: float) -> None:
 def run_host(ctx: HostContext, report_dir: str, deep: bool, dev: bool = False, notify: Optional[Callable[[str], None]] = None,
              list_errors: Sequence[str] = (), check_seconds: float = limits.CHECK, agents_seconds: float = limits.AGENTS, malware_seconds: float = limits.MALWARE,
              total_seconds: float = limits.TOTAL, deep_seconds: float = limits.DEEP) -> Tuple[int, HostSummary]:
-    date = ctx.now.strftime("%Y-%m-%d")
+    date = local_date(ctx.now)
     base_date, base, base_used = ctx.store.host_base(date)
     on = ctx.cfg.host.quarantine and not dev
     results: List[CheckResult] = []

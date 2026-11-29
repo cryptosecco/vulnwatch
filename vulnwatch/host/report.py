@@ -9,7 +9,7 @@ from typing import Dict, List, Sequence, Tuple
 from ..i18n import t
 from ..sanitize import clean_text, defang, inert, visible_path
 from . import texts
-from .model import SEVERITIES, CheckResult, HostEntry, HostSummary, at_least
+from .model import SEVERITIES, CheckResult, HostEntry, HostSummary, at_least, local_date
 
 MALWARE_KINDS = ("known_malware", "malicious_package")
 # Recorded in bulk: they are news only when they change.
@@ -356,7 +356,7 @@ def prune(out_dir: str, now: datetime) -> None:
         found = [(m.group(1), n) for n in os.listdir(out_dir) for m in [_OLD.match(n)] if m]
     except OSError:
         return
-    oldest = (now - timedelta(days=KEEP_DAYS)).strftime("%Y-%m-%d")
+    oldest = local_date(now - timedelta(days=KEEP_DAYS))
     latest = sorted({d for d, _ in found})[-KEEP_LAST:]
     for d, name in found:
         path = os.path.join(out_dir, name)
@@ -369,7 +369,7 @@ def prune(out_dir: str, now: datetime) -> None:
 
 def mark_stopped(out_dir: str, now: datetime, why: str) -> None:
     """The process was killed, or ended by itself: say so in today's report, or write one that says only that."""
-    date = now.strftime("%Y-%m-%d")
+    date = local_date(now)
     md, js = os.path.join(out_dir, "host-%s.md" % date), os.path.join(out_dir, "host-%s.json" % date)
     line = (t("**The check of this Mac was stopped at its deadline: what is missing here was not examined.**",
               "**Il controllo di questo Mac è stato fermato alla scadenza: ciò che manca qui non è stato esaminato.**") if why == "deadline" else
