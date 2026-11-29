@@ -18,7 +18,8 @@ _INTERP = (r"(?:(?:(?:/usr)?/bin/)?env[ \t]+(?:-\S+[ \t]+){0,3})?"
            r"(?:%s|(?:/usr/bin/)?(?:python[0-9.]*|perl|ruby|node|osascript|php)\b|\"?\$\{?SHELL\b\}?\"?)" % _SH)
 # An address may hold a single `&`; `&&` ends the command. An escaped `\|` is not a pipe.
 _GET = r"(?:curl|wget)[ \t]+(?:[^\n|;&`]|&(?!&)){1,300}?(?<!\\)"
-_B64 = r"base64[ \t](?:[^\n|;&]{0,120}?[ \t])?(?:-d|-D|--decode)\b"
+# Decoded into a pipe. The look ahead (120 + 1 + 8 + 200 characters at most) changes nothing but the time: without a pipe no try.
+_B64 = r"base64[ \t](?=[^\n|;&]{0,329}\|)(?:[^\n|;&]{0,120}?[ \t])?(?:-d|-D|--decode)\b[^\n|;&]{0,200}(?<!\\)\|"
 _HOSTS = (r"webhook\.site|requestbin\.(?:com|net)|pipedream\.net|beeceptor\.com|hookb\.in|burpcollaborator\.net|oastify\.com|"
           r"oast\.(?:pro|live|site|online|fun|me)|interact\.sh|ngrok(?:-free)?\.(?:io|app|dev)|trycloudflare\.com|"
           r"discord(?:app)?\.com/api/webhooks|transfer\.sh|0x0\.st|file\.io|pastebin\.com/raw|"
@@ -39,7 +40,7 @@ _PATTERNS: Dict[str, Tuple["re.Pattern", Tuple[str, str, str]]] = {
         r"|(?:\beval|\bsh[ \t]+-\w*c|\b(?:ba|z|k)sh[ \t]+-\w*c|python[0-9.]*[ \t]+-c|node[ \t]+-e)[ \t]+[\"']?(?:\$\(|`)[ \t]*(?:curl|wget)\b"
         % {"get": _GET, "interp": _INTERP}, re.IGNORECASE), ("high", "medium", "medium")),
     "decoded_exec": (re.compile(
-        r"%(b64)s[^\n|;&]{0,200}(?<!\\)\|[ \t]*(?:sudo[ \t]+)?%(interp)s"
+        r"%(b64)s[ \t]*(?:sudo[ \t]+)?%(interp)s"
         r"|\b(?:ba|z|k)?sh[ \t]+-\w*c[ \t]+[\"']?\$\([^)\n]{0,200}base64[ \t][^)\n]{0,80}(?:-d|-D|--decode)"
         r"|(?:\b(?:ba|z|k)?sh|source|\.)[ \t]+<\([^)\n]{0,200}base64[ \t][^)\n]{0,80}(?:-d|-D|--decode)"
         r"|xxd[ \t]+-r[^\n|;&]{0,80}\|[ \t]*(?:sudo[ \t]+)?%(interp)s"
