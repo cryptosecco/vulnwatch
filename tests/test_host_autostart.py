@@ -19,6 +19,18 @@ class AutostartTest(unittest.TestCase):
         self.ctx = self.h.ctx()
         return autostart.check(self.ctx)
 
+    def test_the_name_of_apple_needs_a_sure_answer(self):
+        """In doubt a file is not moved; in doubt a name is not believed."""
+        for who, accused in (("apple", False), ("appstore", True), ("error", True), ("unsigned", True), ("ABCDE12345", True), ("invalid", True), ("adhoc", True)):
+            p = self.h.put("home/Tools/prog-%s" % who, b"\xcf\xfa\xed\xfe" + who.encode(), 0o755)
+            self.h.mac.sign[p] = who
+            self.h.agent("com.apple.softwareupdated", [p])
+            e = [x for x in autostart.check(self.h.ctx()).entries if x.kind == "launch_agent"][0]
+            self.assertEqual("apple_name" in e.reasons, accused, who)
+        self.h.agent("com.apple.softwareupdated", [self.h.put("root/usr/bin/updated", b"\xcf\xfa\xed\xfe", 0o755)])
+        e = [x for x in autostart.check(self.h.ctx()).entries if x.kind == "launch_agent"][0]
+        self.assertNotIn("apple_name", e.reasons)
+
     def test_clean_home_has_no_entries(self):
         r = self.check()
         self.assertEqual(r.entries, [])

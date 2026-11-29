@@ -74,6 +74,10 @@ class Signer:
             return Signature("untrusted")  # signed, but not with a certificate issued by Apple
         return Signature("invalid" if ok.returncode == 1 else "unknown")
 
+    def surely_apple(self, path: str) -> bool:
+        """True only when codesign says that it is Apple's own software: the answer that lets a name of Apple's be believed."""
+        return system_path(path, self._root) or self._verify(path, "anchor apple", []).returncode == 0
+
     def is_apple(self, path: str) -> bool:
         """True unless codesign says clearly that Apple did not sign it: the answer that stops a quarantine."""
         if forbidden_path(path, self._root):

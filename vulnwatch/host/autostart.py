@@ -87,7 +87,7 @@ def _launch_entry(ctx: HostContext, r: CheckResult, runs: Runs, kind: str, path:
         if not ctx.guard.blocked(real):
             reasons += runs.one("autorun", real, judged=True)
     if label.startswith("com.apple.") or os.path.basename(path).startswith("com.apple."):
-        if not (len(reals) == 1 and not ctx.guard.blocked(reals[0]) and os.path.exists(reals[0]) and ctx.signer.is_apple(reals[0])
+        if not (len(reals) == 1 and not ctx.guard.blocked(reals[0]) and os.path.exists(reals[0]) and ctx.signer.surely_apple(reals[0])
                 and not INTERPRETERS.match(os.path.basename(reals[0]))):
             reasons.append(("apple_name", "high"))
     if os.path.basename(path).startswith("."):
