@@ -266,10 +266,10 @@ class _Reader:
             self.interpreter(name, args, stdin, depth)
         elif _looks_like_path(prog) or prog.startswith("$"):
             self.add(prog, program=True)
-        if INTERPRETERS.match(name) and any(re.match(r"^-\w*[ce]$", a) for a in args):
-            return  # code given on the line, read above
-        for a in args:
-            if a.endswith(SCRIPT_EXT) and _looks_like_path(a) and not a.startswith("-") and name not in ("curl", "wget", "echo", "git", "grep", "cp", "rm"):
+        # Code given on the line is not the name of a script (a shell's was read above); a script given to it as an argument is.
+        code = {k + 1 for k, a in enumerate(args) if INTERPRETERS.match(name) and re.match(r"^-\w*[ce]$", a)}
+        for k, a in enumerate(args):
+            if k not in code and a.endswith(SCRIPT_EXT) and _looks_like_path(a) and not a.startswith("-") and name not in ("curl", "wget", "echo", "git", "grep", "cp", "rm"):
                 self.add(a)
 
     def interpreter(self, name: str, args: Sequence[str], stdin: str, depth: int) -> None:

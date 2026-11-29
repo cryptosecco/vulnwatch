@@ -11,6 +11,17 @@ def found(command, base="/h/app", variables=V):
 
 
 class CommandsTest(unittest.TestCase):
+    def test_a_script_given_to_code_on_the_line(self):
+        for code in ("import runpy, sys; runpy.run_path(sys.argv[1])", "require(process.argv[1])", "print('/x/y.py')"):
+            for line in ("python3 -c \"%s\" ~/x.py", "node -e \"%s\" ~/x.py", "ruby -e \"%s\" ~/x.py a b", "perl -e \"%s\" a ~/x.py",
+                         "python3 -u -c \"%s\" ~/x.py", "env A=1 python3 -c \"%s\" ~/x.py"):
+                self.assertEqual(found(line % code), ["/h/x.py"], line % code)
+        self.assertIn("/h/x.sh", found("sh -c '\"$0\"' ~/x.sh"))
+        self.assertEqual(found("bash -c 'cd /a && ./b.sh' _ ~/x.sh"), ["/a/b.sh", "/h/x.sh"])
+        # The code itself is not the name of a script, whatever it ends with.
+        for line in ("python3 -c 'import a; a.run(\"/x/y\") # .py'", "bash -c 'cd /a && echo ./b.sh'", "node -e 'x(\"/a/b\")//.js'", "perl -e 'print /a.sh'"):
+            self.assertEqual(found(line), [], line)
+
     def test_scripts_a_command_runs(self):
         for cmd, want in (
                 ("bash /x/a.sh", ["/x/a.sh"]), ("~/a.sh --flag", ["/h/a.sh"]), ('bash "$HOME"/b/x.sh', ["/h/b/x.sh"]),
