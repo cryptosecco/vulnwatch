@@ -13,6 +13,7 @@ from unittest import mock
 from tests.helpers import NOW
 from tests.host_helpers import OLD, FakeHost
 from tests.test_config import REPO_CONFIG
+from tests.timing import SOON
 from vulnwatch import cli
 from vulnwatch.i18n import set_language
 from vulnwatch.net import FakeTransport
@@ -442,7 +443,7 @@ class SpawnTest(unittest.TestCase):
             argv = cli._worker_argv(True, True)
             argv[3] = os.path.join(repo, "vulnwatch.py")
             self.assertEqual(argv[4:], ["host", "--worker", "--dev", "--deep"])
-            out = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+            out = subprocess.run(argv, capture_output=True, text=True, timeout=SOON)
             self.assertEqual((out.returncode, "somebody-else" in out.stdout), (1, True), out.stderr)
         finally:
             h.close()
