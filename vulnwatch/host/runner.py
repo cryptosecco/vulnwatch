@@ -84,8 +84,11 @@ def run_host(ctx: HostContext, report_dir: str, deep: bool, dev: bool = False, n
         held = _held(ctx)
         gone = [e for e in d.gone if not any(_in_quarantine(e.path, x) for x in held)]
         doc = baseline.to_base(d.entries, dict(d.kept, **_first_seen(d)), date)
-        s = HostSummary(date, base_date is None, results, d.entries, d.status, gone, ctx.store.ignores(), malhash.status(ctx.store), on,
-                        actions, state, base_date, [e for e in map(baseline.from_dict, d.kept.values()) if e is not None], base_used,
+        ignores = ctx.store.ignores()
+        kept = [e for e in map(baseline.from_dict, d.kept.values()) if e is not None]
+        s = HostSummary(date, base_date is None, results, baseline.shown(d.entries, d.status, base_date is None, ignores), d.status,
+                        baseline.shown(gone, {}, True), ignores, malhash.status(ctx.store), on,
+                        actions, state, base_date, baseline.shown(kept, {}, True, ignores), base_used,
                         ctx.store.base_sha256(doc), tuple(list_errors), held, ctx.store.state_numbers())
         # The report first: news that nobody could read must still be news tomorrow.
         write_report(s, report_dir)

@@ -34,6 +34,9 @@ class HostEntry:
     reasons: Tuple[str, ...] = ()
     lines: Tuple[int, ...] = ()
     detail: Tuple[Tuple[str, str], ...] = ()
+    group: str = ""                # the same thing in other places has the same one: shown once
+    later: str = ""                # its severity once it is in the baseline and has not changed
+    also: Tuple[str, ...] = ()     # the other places, filled in when it is shown
 
     @property
     def id(self) -> str:

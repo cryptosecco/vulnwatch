@@ -218,8 +218,9 @@ class HookScriptTest(Gaps):
         for command in ("$SOMEWHERE/x.sh", "bash ./x.sh", "python3 tool.py"):
             p = self.hook(command)  # the user's own settings: no folder to start from
             r = self.check()
-            e = by_kind(r, "hook")[0]
-            self.assertEqual((e.severity, e.reasons, e.path), ("medium", ("unresolved_script",), p), command)
+            e = by_kind(r, "unresolved")[0]  # one for the file, whatever the number of its hooks
+            self.assertEqual((e.severity, e.reasons, e.path, e.later), ("medium", ("unresolved_script",), p, "low"), command)
+            self.assertEqual(len(by_kind(r, "hook")), 1)
             self.assertIn(("hook_script", p, "unresolved"), r.unseen)
 
     def test_hooks_in_the_agents_own_folders_are_in_their_place(self):

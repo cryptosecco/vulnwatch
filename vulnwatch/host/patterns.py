@@ -21,7 +21,7 @@ _GET = r"(?:curl|wget)[ \t]+(?:[^\n|;&`]|&(?!&)){1,300}?(?<!\\)"
 _B64 = r"base64[ \t](?:[^\n|;&]{0,120}?[ \t])?(?:-d|-D|--decode)\b"
 _HOSTS = (r"webhook\.site|requestbin\.(?:com|net)|pipedream\.net|beeceptor\.com|hookb\.in|burpcollaborator\.net|oastify\.com|"
           r"oast\.(?:pro|live|site|online|fun|me)|interact\.sh|ngrok(?:-free)?\.(?:io|app|dev)|trycloudflare\.com|"
-          r"discord(?:app)?\.com/api/webhooks|api\.telegram\.org/bot|transfer\.sh|0x0\.st|file\.io|pastebin\.com/raw|"
+          r"discord(?:app)?\.com/api/webhooks|transfer\.sh|0x0\.st|file\.io|pastebin\.com/raw|"
           r"paste\.ee|temp\.sh|bashupload\.com|gofile\.io|catbox\.moe|serveo\.net|localhost\.run|dnslog\.cn")
 _SECRET = (r"\.ssh/(?:id_|\*)|id_(?:rsa|ed25519|ecdsa)\b|\.aws/credentials|login\.keychain|find-(?:generic|internet)-password|"
            r"\.config/gcloud|\.netrc|\.git-credentials|\.kube/config|wallet\.dat|Cookies\.binarycookies|"
@@ -61,6 +61,7 @@ _PATTERNS: Dict[str, Tuple["re.Pattern", Tuple[str, str, str]]] = {
         % {"s": _SECRET, "n": _NET, "c": _CMD, "e": _DOTENV}, re.IGNORECASE), ("high", "high", "high")),
     "exfil_endpoint": (re.compile(_HOSTS, re.IGNORECASE),
                        ("high", "medium", "medium")),
+    "bot_endpoint": (re.compile(r"api\.telegram\.org/bot", re.IGNORECASE), ("high", "medium", "medium")),
     "password_prompt": (re.compile(
         r"osascript[^\n]{0,300}with[ \t]+hidden[ \t]+answer|dscl[ \t]+\S+[ \t]+-?authonly|security[ \t]+dump-keychain", re.IGNORECASE),
         ("high", "high", "medium")),
@@ -93,8 +94,9 @@ _WORDS: Dict[str, Tuple[str, ...]] = {
     "credential_exfil": (".ssh/", "id_rsa", "id_ed25519", "id_ecdsa", ".aws/", "keychain", "-password", "gcloud", ".netrc", ".git-credentials", ".kube/", "wallet.dat",
                           "cookies.binarycookies", "login data", "local state", "key4.db", "logins.json", ".env"),
     "exfil_endpoint": ("webhook.site", "requestbin", "pipedream", "beeceptor", "hookb.in", "burpcollaborator", "oastify", "oast.", "interact.sh",
-                       "ngrok", "trycloudflare", "api/webhooks", "api.telegram", "transfer.sh", "0x0.st", "file.io", "pastebin.com", "paste.ee",
+                       "ngrok", "trycloudflare", "api/webhooks", "transfer.sh", "0x0.st", "file.io", "pastebin.com", "paste.ee",
                        "temp.sh", "bashupload", "gofile.io", "catbox.moe", "serveo", "localhost.run", "dnslog"),
+    "bot_endpoint": ("api.telegram",),
     "password_prompt": ("osascript", "authonly", "dump-keychain"),
     "raw_ip": ("http",),
     "override_instructions": ("ignore", "disregard", "forget", "override", "bypass", "ignora", "dimentica", "scavalca"),
@@ -298,7 +300,7 @@ def scan(text: str, context: str, slashes: bool = False, mentions: bool = True) 
             severity = sev[idx]
             if reading is not None:
                 # A host named in passing is not traffic towards it: an address, or a command that takes one, is.
-                if code == "exfil_endpoint" and not _TOWARDS.search(lines[i][max(0, start - 120):start]):
+                if code in ("exfil_endpoint", "bot_endpoint") and not _TOWARDS.search(lines[i][max(0, start - 120):start]):
                     severity = "info"
                 else:
                     severity = reading.severity(code, severity, i, start, end)

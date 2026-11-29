@@ -84,6 +84,7 @@ class _Agents:
         self.left = MAX_FILES
         self.examined: Dict[Tuple[str, str], int] = {}
         self.git_configs = 0
+        self.unresolved: Dict[str, set] = {}
         self.runs = Runs(ctx, r, CHECK)
 
     # plumbing
@@ -115,8 +116,8 @@ class _Agents:
             self.r.blind = True
         return self.left >= 0
 
-    def entry(self, kind, key, severity="info", name="", path="", fp="", reasons=(), lines=(), detail=()) -> None:
-        self.r.entries.append(HostEntry(CHECK, kind, key, severity, name, path, fp, tuple(reasons), tuple(lines), tuple(detail)))
+    def entry(self, kind, key, severity="info", name="", path="", fp="", reasons=(), lines=(), detail=(), group="", later="") -> None:
+        self.r.entries.append(HostEntry(CHECK, kind, key, severity, name, path, fp, tuple(reasons), tuple(lines), tuple(detail), group, later))
 
     def children(self, kind: str, d: str) -> List[os.DirEntry]:
         try:
@@ -270,13 +271,29 @@ class _Agents:
         variables["CLAUDE_CONFIG_DIR"] = d
         return variables, base
 
-    def follow(self, path: str, found: Callable) -> List[Tuple[str, str]]:
-        """Whatever goes wrong with the scripts, the entry that runs them is still written."""
+    def follow(self, path: str, what: str, find: Callable) -> Tuple[List[Tuple[str, str]], str]:
+        """Reasons, and which scripts. Whatever goes wrong with them, the entry that runs them is still written.
+
+        What cannot be resolved is one entry for the whole file: there may be dozens, and all alike."""
         try:
-            return self.runs.all("hook_script", path, found())
+            found = find()
+            reasons = self.runs.all("hook_script", path, found)
         except Exception:  # noqa: BLE001
             self.unseen("hook_script", path, "error")
-            return [("unread_script", "medium")]
+            return [("unread_script", "medium")], ""
+        if any(s.path is None and s.token for s in found):
+            self.unresolved.setdefault(path, set()).add(what)
+        which = digest(*sorted({s.path or "" for s in found}))
+        if any(s.path is None and not s.token for s in found):
+            return reasons, which  # cut: nobody writes commands that long, and the entry itself says so
+        return [x for x in reasons if x[0] != "unresolved_script"], which
+
+    def tell_unresolved(self, path: str) -> None:
+        what = self.unresolved.pop(path, None)
+        if what:
+            fp = digest(*sorted(what))
+            self.entry("unresolved", self.ctx.show(path), "medium", os.path.basename(path), path, fp, ("unresolved_script",), (),
+                       (("count", str(len(what))),), group=fp, later="low")
 
     def command(self, path: str, raw: str, event: str, matcher: str, command: str) -> None:
         """One command an agent runs by itself. Its text stays here: only codes, the file and the line go out."""
@@ -287,11 +304,15 @@ class _Agents:
             if not under(p, self.ctx.home) and place in ("temp", "shared", "downloads"):
                 reasons.append(("place_" + place, "high"))
         variables, base = self.place(path)
-        reasons += self.follow(path, lambda: scripts(command, variables, base))
+        what = digest(redact(command))
+        more, which = self.follow(path, what, lambda: scripts(command, variables, base))
+        reasons += more
         # Names are shown: an event is a plain word, whatever else is written there is not.
         name = event if _EVENT.match(event) else "?"
-        key = "%s|%s|%s|%s" % (self.ctx.show(path), name, digest(redact(matcher)), digest(redact(command)))
-        self.entry("hook", key, worst_of(s for _, s in reasons), name, path, "", dict.fromkeys(x for x, _ in reasons), _line(raw, command))
+        key = "%s|%s|%s|%s" % (self.ctx.show(path), name, digest(redact(matcher)), what)
+        codes = tuple(dict.fromkeys(x for x, _ in reasons))
+        self.entry("hook", key, worst_of(s for _, s in reasons), name, path, "", codes, _line(raw, command),
+                   group=digest(name, redact(matcher), what, which, *codes))
 
     def hooks(self, path: str, raw: str, event: str, matcher: str, node) -> None:
         if isinstance(node, dict):
@@ -335,8 +356,8 @@ class _Agents:
         reasons = [(h.code, h.severity) for h in scan(" ".join(argv), "exec")]
         if argv:
             variables, base = self.place(path, scope)
-            reasons += self.follow(path, lambda: scripts(argv[0], variables, base) if len(argv[0].split()) > 1
-                                   else scripts_of(argv, variables, base))
+            reasons += self.follow(path, digest(scope, name, *redact_argv(argv)), lambda: scripts(argv[0], variables, base) if len(argv[0].split()) > 1
+                                   else scripts_of(argv, variables, base))[0]
             if os.path.isabs(argv[0]) and not self.ctx.guard.blocked(argv[0]) and os.path.isfile(argv[0]):
                 reasons += program_reasons(self.ctx, real_path(argv[0]))
             if _RUNNERS.match(os.path.basename(argv[0])):
@@ -406,11 +427,11 @@ class _Agents:
         for proj, node in projects.items() if isinstance(projects, dict) else ():
             if isinstance(node, dict):
                 self.mcp(real, raw, str(proj), node.get("mcpServers"))
-        if mcp_only:
-            return
-        self.hooks(real, raw, "", "", doc.get("hooks"))
-        self.settings(real, raw, doc)
-        if record:
+        if not mcp_only:
+            self.hooks(real, raw, "", "", doc.get("hooks"))
+            self.settings(real, raw, doc)
+        self.tell_unresolved(real)
+        if record and not mcp_only:
             self.entry("config", self.ctx.show(real), "info", os.path.basename(path), real, shape)
 
     # places

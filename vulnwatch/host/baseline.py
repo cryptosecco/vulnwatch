@@ -26,10 +26,11 @@ def from_dict(d: object) -> Optional[HostEntry]:
     try:
         e = HostEntry(check=str(d["check"]), kind=str(d["kind"]), key=str(d["key"]), severity=str(d["severity"]), name=str(d["name"]),
                       path=str(d["path"]), fingerprint=str(d["fingerprint"]), reasons=tuple(str(x) for x in d["reasons"]),
-                      lines=tuple(int(x) for x in d["lines"]), detail=tuple((str(k), str(v)) for k, v in d["detail"]))
+                      lines=tuple(int(x) for x in d["lines"]), detail=tuple((str(k), str(v)) for k, v in d["detail"]),
+                      group=str(d.get("group") or ""), later=str(d.get("later") or ""))
     except (KeyError, TypeError, ValueError):
         return None
-    return e if e.severity in SEVERITIES else None
+    return e if e.severity in SEVERITIES and e.later in SEVERITIES + ("",) else None
 
 
 def to_base(entries: Iterable[HostEntry], previous: Dict[str, dict], date: str) -> List[dict]:
@@ -90,3 +91,23 @@ def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict])
         else:
             gone.append(e)
     return Diff(entries, status, gone, kept, {i: d for i, (_, d) in old.items()})
+
+
+def shown(entries: Iterable[HostEntry], status: Dict[str, str], settled: bool, ignored: Iterable[str] = ()) -> List[HostEntry]:
+    """What a report shows: identical things in several places once, and with a milder severity what is known and has not
+    changed (`settled`: all of it, on the first run). The baseline keeps every one of them, as it was found."""
+    ignored = set(ignored)
+    out: List[HostEntry] = []
+    groups: Dict[tuple, List[HostEntry]] = {}
+    for e in entries:
+        st = status.get(e.id, "")
+        if e.later and (settled or st == "same"):
+            e = dataclasses.replace(e, severity=e.later)
+        if e.group:
+            groups.setdefault((e.check, e.kind, e.group, e.severity, st), []).append(e)
+        else:
+            out.append(e)
+    for es in groups.values():
+        es.sort(key=lambda e: (e.id not in ignored, e.path, e.key))
+        out.append(dataclasses.replace(es[0], also=tuple(e.path for e in es[1:])) if len(es) > 1 else es[0])
+    return out

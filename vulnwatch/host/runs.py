@@ -7,11 +7,13 @@ from .commands import Script
 from .common import is_macho, program_reasons, worst_of
 from .context import HostContext
 from .fs import TEXT_MAX, ReadError, fold, read_head, read_text, resolve, sha256_file
-from .model import CheckResult, HostEntry
+from .model import CheckResult, HostEntry, at_least
 from .patterns import fingerprint, scan
 from .redact import digest, fingerprint_text, is_secret_name
 from .sign import system_path
 
+# Legitimate in the owner's own scripts: serious when it appears or changes, worth a look while it stays as it was.
+_LATER = {"bot_endpoint": "medium"}
 _BUMP = {"low": "medium", "medium": "high"}
 _SLASHES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".php", ".scpt", ".json", ".jsonc", ".go", ".rs", ".swift", ".java")
 
@@ -35,10 +37,14 @@ def text_hits(ctx: HostContext, r: CheckResult, check: str, path: str, text: str
     found: Dict[str, List] = {}
     for h in scan(text, context, has_slash_comments(path), not _obeyed(path)):
         found.setdefault(h.code, []).append(h)
+    content = fingerprint_text(text)
     for code, hs in sorted(found.items()):
         severity = worst_of(h.severity for h in hs)
-        r.entries.append(HostEntry(check, "text_pattern", "%s|%s" % (ctx.show(path), code), _BUMP.get(severity, severity) if auto else severity,
-                                   os.path.basename(path), path, fingerprint(text, hs), (code,), tuple(h.line for h in hs)[:20]))
+        severity = _BUMP.get(severity, severity) if auto else severity
+        later = _LATER.get(code, "")
+        r.entries.append(HostEntry(check, "text_pattern", "%s|%s" % (ctx.show(path), code), severity,
+                                   os.path.basename(path), path, fingerprint(text, hs), (code,), tuple(h.line for h in hs)[:20],
+                                   group=digest(code, content), later=later if later and at_least(severity, later) else ""))
 
 
 class Runs:
@@ -53,8 +59,11 @@ class Runs:
             if s.path is None:
                 reasons.append(("unresolved_script", "medium"))
                 self.r.unseen.append((kind, owner, "unresolved"))
-            elif not self._system(s.path):
-                reasons += self.one(kind, s.path, judged)
+                continue
+            if s.guess:
+                reasons.append(("default_path", "info"))
+            if not self._system(s.path):
+                reasons += [x for x in self.one(kind, s.path, judged) if not (s.guess and x[0] == "missing_program")]
         return reasons
 
     def _system(self, path: str) -> bool:

@@ -93,6 +93,9 @@ def _block(e: HostEntry, status: str = "") -> List[str]:
     if e.path:
         out.append(t("  - Where: %s", "  - Dove: %s") % _place(e.path)
                    + (t(" · lines %s", " · righe %s") % ", ".join(str(n) for n in e.lines[:20]) if e.lines else ""))
+    if e.also:
+        out.append(t("  - The same in %d other places: ", "  - Lo stesso in altri %d posti: ") % len(e.also)
+                   + ", ".join(_place(p) for p in e.also[:_MAX_NAMES]) + (" …" if len(e.also) > _MAX_NAMES else ""))
     if e.reasons:
         out.append(t("  - Why: ", "  - Perché: ") + "; ".join(texts.text(texts.REASONS, r) for r in e.reasons))
     detail = [(k, v) for k, v in e.detail if v]
@@ -104,8 +107,9 @@ def _block(e: HostEntry, status: str = "") -> List[str]:
 def _line(e: HostEntry, note: str = "") -> str:
     where = " · " + _place(e.path) if e.path else ""
     name = " · " + _untrusted(e.name, 80) if e.name else " · " + texts.what(e.key) if e.kind == "defense" else ""
-    return "- %s · %s · `%s`%s%s%s" % (texts.text(texts.SEVERITY, e.severity), texts.text(texts.KINDS, e.kind), e.id, name, where,
-                                       " · " + note if note else "")
+    copies = t(" · and in %d other places", " · e in altri %d posti") % len(e.also) if e.also else ""
+    return "- %s · %s · `%s`%s%s%s%s" % (texts.text(texts.SEVERITY, e.severity), texts.text(texts.KINDS, e.kind), e.id, name, where, copies,
+                                         " · " + note if note else "")
 
 
 def _left(left: Dict[str, int]) -> List[str]:
@@ -298,7 +302,7 @@ def render(s: HostSummary) -> str:
 
 def _entry_json(s: HostSummary, e: HostEntry, status: str) -> dict:
     return {"id": e.id, "check": e.check, "kind": e.kind, "severity": e.severity, "status": status, "ignored": is_ignored(s, e),
-            "name": defang(e.name, 200), "path": visible_path(e.path), "lines": list(e.lines), "reasons": list(e.reasons),
+            "name": defang(e.name, 200), "path": visible_path(e.path), "also": [visible_path(p) for p in e.also[:200]], "copies": len(e.also), "lines": list(e.lines), "reasons": list(e.reasons),
             "detail": {clean_text(k, 30): defang(v, 300) for k, v in e.detail}}
 
 
@@ -306,7 +310,7 @@ def to_json(s: HostSummary) -> dict:
     return {
         "date": s.date, "first_run": s.first_run, "base_date": s.base_date, "deep": s.deep, "quarantine_on": s.quarantine_on, "stopped": False,
         "summary": counts(s),
-        "untrusted_fields": ["entries[].name", "entries[].path", "entries[].detail", "gone[].name", "gone[].path", "gone[].detail",
+        "untrusted_fields": ["entries[].name", "entries[].path", "entries[].also", "entries[].detail", "gone[].name", "gone[].path", "gone[].detail",
                              "not_examined[].path", "actions[].path", "actions[].where", "actions[].package", "actions[].version",
                              "quarantine[].path", "quarantine[].where", "lists[].errors", "errors[]"],
         "integrity": {"base_used": s.base_used, "base_saved": s.base_saved, **s.numbers,

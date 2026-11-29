@@ -54,8 +54,8 @@ class PathTest(ReportCase):
 
     def test_different_files_are_shown_differently(self):
         names = ("a|b", "a/b", "a\u200bb", "ab", "a`b", "a'b", "a\\u{60}b", "a" + "x" * 190 + "1", "a" + "x" * 190 + "2")
-        for n in names:
-            self.h.put("home/Code/%s/CLAUDE.md" % n, INJECTION)
+        for i, n in enumerate(names):
+            self.h.put("home/Code/%s/CLAUDE.md" % n, INJECTION + " %d" % i)
         s = self.go()
         shown = re.findall(r"Where: \S+ \S+ `([^`]*CLAUDE\.md)`", self.md(s))
         self.assertEqual(len(shown), len(names))
@@ -74,7 +74,7 @@ class PathTest(ReportCase):
                     self.assertIn("[untrusted text] ", line.split("REVIEWING")[0])
             self.assertIn("untrusted text", "\n".join(text.splitlines()[:8]))
         doc = self.doc(s)
-        self.assertEqual(set(doc["untrusted_fields"]), {"entries[].name", "entries[].path", "entries[].detail", "gone[].name", "gone[].path",
+        self.assertEqual(set(doc["untrusted_fields"]), {"entries[].name", "entries[].path", "entries[].also", "entries[].detail", "gone[].name", "gone[].path",
                                                         "gone[].detail", "not_examined[].path", "actions[].path", "actions[].where",
                                                         "actions[].package", "actions[].version", "lists[].errors", "errors[]", "quarantine[].path", "quarantine[].where"})
 
@@ -89,7 +89,7 @@ class PathTest(ReportCase):
 class OrderTest(ReportCase):
     def test_every_check_keeps_its_place_among_the_serious(self):
         for i in range(200):
-            self.h.put("home/Code/r%03d/CLAUDE.md" % i, INJECTION)
+            self.h.put("home/Code/r%03d/CLAUDE.md" % i, INJECTION + " %d" % i)
         self.h.agent("com.evil", ["/bin/sh", "-c", EVIL])
         self.h.put("home/.zshenv", EVIL + "\n")
         md = self.md(self.go())
