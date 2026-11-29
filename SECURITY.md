@@ -21,7 +21,7 @@ Please report it privately through GitHub: **Security → Report a vulnerability
 - A compromised Apple toolchain (`/usr/bin/python3`, `git`).
 - The correctness of upstream advisories and hash lists themselves (quarantine has its own limits, below).
 - Malware that can lie to macOS's own tools, and anything listed under "What it cannot see" in [docs/host.md](docs/host.md).
-- Someone editing the baseline, the hash lists or the quarantine folder while running as you: they are in your own folder. They could hide a change, remove a hash, or add one to have a harmless file moved. The report's head carries the numbers (`integrity`) that let whoever receives it elsewhere notice.
+- Someone editing the baseline, the hash lists or the quarantine folder while running as you: they are in your own folder. They could hide a change, remove a hash, or add one to have a harmless file moved. The report's head carries the numbers (`integrity`: baseline, lists, what is ignored, what was put back) that let whoever receives it elsewhere notice.
 
 ## Invariants
 
@@ -55,17 +55,21 @@ These hold for every code path and are covered by tests (`tests/test_acceptance.
 7. **I7. The check of this Mac reads, and reports only codes.**
    - The text of files with the name of a credential is never read; file content, command lines, environment values and headers never reach a report, a log or the state.
    - Regular files only, with size caps, without following a link at the last step, never in the folders that make macOS ask for permission, whatever spelling leads to them.
-   - Each file is judged on its own: a broken one does not hide the others. What could not be read is listed as not examined; it is never clean and never "gone", and what was open stays open.
+   - Each file is judged on its own, in its own time and with its own share of the report: a broken, slow or endless one does not hide the others. What could not be read is listed as not examined; it is never clean and never "gone", and what was open stays open.
+   - Text that describes an attack lowers nothing in what runs or in the files agents always obey; elsewhere only a prohibition that governs the verb, right before a quotation, excuses it. In doubt it is reported.
    - Names and paths found on the Mac are untrusted text, marked in the report, in Markdown and in JSON; paths are exact, with deceiving characters written out.
 8. **I8. Quarantine moves only what is certain, and can always be undone.**
    - Off unless the owner turns it on, and never in `--dev`.
    - Only a SHA-256 that has been in a list of malware samples for the cooldown and is not a Windows program, or an exact npm name and version in a MAL record that is not withdrawn and that npm's lockfile places on the public registry. Never a heuristic; in doubt, a report.
    - Never a system folder, never anything Apple signed (App Store included) or whose signature cannot be told, never a link or a file with several names, never more than ten in a day over all the runs.
    - Nothing moves unless it can be written to `actions.jsonl` first. One atomic rename that cannot overwrite; what was moved is checked again by its descriptor and put back if it is not what matched. No copy, no deletion.
+   - A move interrupted halfway is closed only if the item is the very file of its note, with the content that matched; every outcome is in the report, which lists what is in quarantine and never calls it gone. A move that could not finish before the process is killed is not started.
    - `launchctl` gets a label only if it matches a strict pattern and the running service was loaded from that very file; never Apple's labels or vulnwatch's own.
 9. **I9. The check of this Mac never costs a vulnerability check.**
    - It runs after it, in a process of its own with a lock of its own.
-   - Every check has a deadline; the process is killed at its own, with everything it started.
+   - Every check has a deadline; the process is killed at its own, with everything it started, and when the daily run ends before it.
+   - However it ends, the report of the day says when it did not finish; neither that nor a failed notification changes the outcome of the daily run.
+   - What it writes is bounded (entries per file and per check, 90 days of reports, 14 baselines), so it does not fill the disk. On a disk that something else has filled neither report can be written.
 
 ## Audit checks before an upgrade
 
@@ -91,7 +95,8 @@ These hold for every code path and are covered by tests (`tests/test_acceptance.
 
 - Downloaded whole from two GitHub repositories; each file must match the Git blob hash of its commit.
 - A new version is checked whole before it replaces the old one, in one transaction: a malformed file, a failed download or a loss of more than a tenth of the hashes leave the previous copy in use, and nothing that matched yesterday is called gone.
-- A list that changes here without a new version upstream raises an alarm; on Sundays the lists are downloaded again from scratch.
+- A list that has really become shorter is accepted by the owner, with the number written in the report (`vulnwatch accept-list`), once.
+- A list that changes here without a new version upstream, the day its hashes were first seen included, raises an alarm and starts the wait of all its hashes again; on Sundays the lists are downloaded from scratch.
 - A compromised list could name a harmless file. New hashes wait for the cooldown, quarantine is reversible, capped, and never touches what Apple signed; indicators from the second list are reported only.
 
 ## Tamper check

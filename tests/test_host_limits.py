@@ -145,10 +145,13 @@ class SuperviseTest(unittest.TestCase):
         os.kill(pid, signal.SIGKILL)
         self.fail("%d is still there" % pid)
 
-    def parent(self, d, worker):
+    def parent(self, d, worker, start="SIG_DFL"):
         """A process that supervises another one, as `vulnwatch run` does; returns it and the two pids below it."""
-        code = ("import sys; sys.path.insert(0, %r)\nfrom vulnwatch.host import limits\n"
-                "limits.supervise([sys.executable, '-c', %r], 60)\n" % (REPO, worker))
+        # As from a terminal, whatever this suite was started with.
+        code = ("import sys, signal; sys.path.insert(0, %r)\nfrom vulnwatch.host import limits\n"
+                "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+                "for x in (signal.SIGTERM, signal.SIGHUP): signal.signal(x, signal.%s)\n"
+                "limits.supervise([sys.executable, '-c', %r], 60)\n" % (REPO, start, worker))
         p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         pids = []
         for name in ("self", "child"):
@@ -173,6 +176,19 @@ class SuperviseTest(unittest.TestCase):
                 p.wait(timeout=20)
                 for pid in pids:
                     self.wait_gone(pid)
+
+    def test_a_signal_that_was_ignored_stays_ignored(self):
+        # What nohup asks for.
+        with tempfile.TemporaryDirectory() as d:
+            p, pids = self.parent(d, self.WORKER % (REPO, d, d), "SIG_IGN")
+            p.send_signal(signal.SIGHUP)
+            time.sleep(1)
+            self.assertIsNone(p.poll())
+            os.kill(pids[0], 0)
+            p.kill()
+            p.wait(timeout=20)
+            for pid in pids:
+                self.wait_gone(pid)
 
     def test_a_worker_whose_parent_is_already_gone(self):
         with tempfile.TemporaryDirectory() as d:

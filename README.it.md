@@ -205,8 +205,9 @@ Modalità:    ombra (solo report, non applica mai nulla da solo)
 | `vulnwatch run` | esegue subito il controllo giornaliero |
 | `vulnwatch host` | controlla subito questo Mac (`--deep` aggiunge il controllo della domenica) |
 | `vulnwatch restore` | elenca cosa c'è in quarantena; con un id, lo rimette |
+| `vulnwatch accept-list <nome> <numero>` | accetta che una lista di malware si sia accorciata, con il numero scritto nel report |
 
-I log sono in `~/Library/Logs/vulnwatch/`. `actions.jsonl` registra ogni modifica fatta da vulnwatch, quarantena compresa; `requests-<data>.log` ogni richiesta HTTP fatta da vulnwatch (in `run`, `host` e `apply`). Il report della macchina è `host-<data>.md` e `.json`, accanto all'altro; `vulnwatch ignore` funziona anche con i suoi id.
+I log sono in `~/Library/Logs/vulnwatch/`. `actions.jsonl` registra ogni modifica fatta da vulnwatch, quarantena compresa; `requests-<data>.log` ogni richiesta HTTP fatta da vulnwatch (in `run`, `host` e `apply`). Il report della macchina è `host-<data>.md` e `.json` (data locale, tenuti 90 giorni), accanto all'altro; `vulnwatch ignore` funziona anche con i suoi id.
 
 ## Accendere la corsia automatica
 

@@ -8,12 +8,15 @@
 
 ## Il report
 
-`host-<data>.md` e `host-<data>.json`, accanto al report delle vulnerabilità. Ogni voce ha un id stabile.
+`host-<data>.md` e `host-<data>.json`, accanto al report delle vulnerabilità. Ogni voce ha un id stabile. La data è quella locale, la stessa del controllo profondo della domenica e delle cartelle di quarantena (il report delle vulnerabilità prende il nome dalla data UTC: alle sette e mezza del mattino in Europa e nelle Americhe le due coincidono). I report del controllo del Mac più vecchi di 90 giorni si tolgono, mai gli ultimi dieci giorni e mai un report delle vulnerabilità.
 
 - **Primo giro:** tutto è nuovo e diventa la base.
 - **Dopo:** il report confronta con la base del giorno prima e mostra cosa è nuovo, cambiato o sparito. Un secondo giro nello stesso giorno confronta con la stessa base, così le differenze della mattina non si perdono.
 - **Prima il grave:** ciò che è grave e nuovo o cambiato apre il report, e ogni verifica conserva la sua parte di spazio.
 - **Ancora aperto:** le voci gravi dei giorni prima restano elencate, una riga ciascuna, finché non si risolvono o lanci `vulnwatch ignore <id> --reason "…"`. Una voce ignorata torna se cambia. Il malware noto non si può ignorare.
+- **In quarantena:** cosa è stato spostato ed è ancora lì, ogni giorno finché non lo rimetti o lo cancelli. Non si dice mai sparito.
+- **La stessa cosa in tanti posti** (una skill sincronizzata in più cartelle, un hook ripetuto in più file di impostazioni) è una voce sola che elenca gli altri posti; la base li tiene tutti. Ignorarla ignora le copie identiche; una copia che compare dopo, o che cambia, si mostra.
+- **Cosa si assesta:** i comandi di cui non si trovano gli script sono una voce per ogni file, «da guardare» quando è nuova o cambia e minore dopo; un bot di Telegram in un tuo script è grave quando compare o cambia e «da guardare» finché resta com'era. Al primo giro tutti e due partono dal livello più basso.
 - **Non esaminato:** cosa non si è potuto leggere, e perché. Non conta mai come pulito, e ciò che c'era ieri non si dice sparito: resta aperto, segnato «oggi non guardato».
 - **La memoria degli agenti** cambia tutto il giorno, quindi sta in una riga; uno schema sospetto al suo interno resta un allarme.
 - **I percorsi** sono mostrati esatti; un carattere che potrebbe ingannare è scritto per esteso come `\u{…}`.
@@ -22,7 +25,9 @@ Gravità: *critico* (malware noto), *grave*, *da guardare*, *minore* e *registra
 
 ### Numeri da tenere fuori da questo Mac
 
-La testa del report, e `integrity` nel JSON, danno lo SHA-256 della base usata e di quella salvata, e per ogni lista di malware il numero di hash, un'impronta e la versione. Chi riceve il report altrove (una mail, un'altra macchina) può controllare che la «usata» di domani sia la «salvata» di oggi, e che una lista non cambi a versione ferma. vulnwatch stesso dà un allarme quando una lista cambia qui senza una nuova versione a monte, e la domenica riscarica le liste da capo.
+La testa del report, e `integrity` nel JSON, danno lo SHA-256 della base usata e di quella salvata; per ogni lista di malware il numero di hash, un'impronta e la versione; e numero e impronta di ciò che ignori e di ciò che hai rimesso dalla quarantena. L'impronta di una lista copre gli hash, i loro file e il giorno in cui ciascuno è comparso qui. Chi riceve il report altrove (una mail, un'altra macchina) può controllare che la «usata» di domani sia la «salvata» di oggi, che una lista non cambi a versione ferma, e che non sia stato ignorato o rimesso niente che non hai deciso tu. vulnwatch stesso dà un allarme quando una lista cambia qui senza una nuova versione a monte, fa aspettare di nuovo tutti i suoi hash come se fossero nuovi, e la domenica riscarica le liste da capo.
+
+I numeri non proteggono da chi riscrive il report stesso prima che tu lo legga: confrontali con copie tenute altrove, non con il file di ieri su questo disco.
 
 ## Cosa controlla
 
@@ -56,7 +61,17 @@ Le cartelle più profonde non si seguono: dai a ciascuna il suo percorso.
 
 ## Schemi e contesto
 
-I file che parlano di sicurezza citano proprio gli schemi che questo controllo cerca. Nei testi letti da un agente, uno schema tra virgolette o in un blocco di codice viene registrato senza allarme quando la stessa frase lo vieta o dice di cercarlo, e conta come minore quando sta in un elenco introdotto così dentro un documento di sicurezza. Un ordine non è mai scusato dalle parole che gli stanno intorno. Negli script e nei testi che partono da soli (comandi degli hook, hook di git, file di avvio della shell, agenti di avvio) non c'è scusa, tranne un commento.
+I file che parlano di sicurezza citano proprio gli schemi che questo controllo cerca. Nel dubbio si segnala. Si tiene conto solo di questo, e solo nei testi letti da un agente:
+
+| Nel testo | Conta come |
+|---|---|
+| una citazione (virgolette o codice) subito dopo un divieto che regge il verbo, senza condizioni prima e senza altro dopo nella frase: non eseguire mai, non lanciare, evita di usare `…` | registrato, nessun allarme |
+| lo stesso come elenco, fatto solo di citazioni, introdotto da una riga come «Non eseguire mai:», in un documento di sicurezza | minore |
+| qualcosa da cercare, in un documento di sicurezza («cerca», «segnala frasi come», un elenco introdotto così), o una frase tra virgolette che il suo stesso paragrafo chiama dato o esempio | «da guardare» invece di grave; mai in `CLAUDE.md`, `AGENTS.md` e negli altri file a cui gli agenti obbediscono sempre |
+| un download il cui unico indirizzo è di un installatore noto o un nome riservato agli esempi, in HTTPS e con opzioni che non possono cambiarne la provenienza | registrato, nessun allarme |
+| il nome di un host che raccoglie dati senza un indirizzo o un comando che invia | registrato, nessun allarme |
+
+Un divieto in un altro punto della frase («Per evitare problemi lancia …») o con una condizione («non eseguire … senza sudo») non scusa niente. Negli script e nei testi che partono da soli (comandi degli hook, hook di git, file di avvio della shell, agenti di avvio) non c'è scusa, tranne un commento, e una riga che sembra soltanto un commento non lo è. Ciò che si scarta non occupa mai il posto di ciò che conta. Su una riga di più di mille caratteri (un file minimizzato) un segreto e un indirizzo contano come gravi entro cento caratteri, come «da guardare» più lontani.
 
 Si riferiscono anche i caratteri invisibili: tag nascosti, selettori di variante e cambi di direzione come gravi, i caratteri a larghezza zero isolati come minori (sedici vicini sono un messaggio, e gravi). Emoji, testi da destra a sinistra e le scritture che ne hanno bisogno passano.
 
@@ -84,20 +99,29 @@ Ogni report ripete i punti principali, perché il silenzio su questi non è una 
   - un comando scritto a pezzi o in una variabile (`c''url`, `$C`), al contrario, o con le sequenze di `printf`;
   - codice scaricato da dentro un linguaggio (`urlopen`, `fetch`, `open-uri`, `LWP`) ed eseguito, e decodificatori come `bytes.fromhex` o `decode_base64`;
   - cartelle intere o l'ambiente mandati via (`tar ~/.ssh | curl`, `env | curl`), token nelle richieste DNS;
-  - l'injection con altre parole o in altre lingue, spezzata su due righe, in immagini o in pagine web.
-- **La base, le liste e la quarantena** stanno nella tua cartella: un programma che gira col tuo utente può modificare la base per nascondere qualcosa, togliere un hash, o **aggiungerne** uno perché un tuo file innocuo venga spostato. I numeri in testa al report lo rendono visibile a chi li tiene altrove; la quarantena si può sempre annullare.
+  - l'injection con altre parole o in altre lingue, spezzata su due righe, in immagini o in pagine web;
+  - in un hook o in un server, ciò che parte attraverso qualcos'altro: `make -C`, `npm run`, `python3 -m`, un comando trovato nel PATH, `find -exec`, `eval "$(script)"`, un elenco passato a `xargs`. Il valore di riserva di una variabile si segue e si dice; un comando oltre 20.000 caratteri, con più di 500 parti o 50 script, o con shell annidate più di tre volte è «non risolto» e da guardare.
+- **La base, le liste e la quarantena** stanno nella tua cartella: un programma che gira col tuo utente può modificare la base per nascondere qualcosa, togliere un hash, o **aggiungerne** uno perché un tuo file innocuo venga spostato. I numeri in testa al report lo rendono visibile a chi li tiene altrove; la quarantena si può sempre annullare. Con la quarantena accesa, una nota di spostamento interrotto messa lì apposta può far ricaricare al controllo successivo un tuo agente di avvio, o rimettere un file dove dice la nota se lì non c'è niente: chi può scriverla poteva già fare le due cose.
 
 Puoi dare l'accesso completo al disco a `/usr/bin/python3`, e vulnwatch leggerebbe i database TCC. Quel permesso varrebbe per ogni altro script Python, quindi la scelta di base è non averne bisogno.
 
 ## Scadenze
 
-Il controllo gira in un processo a sé, dopo che il controllo delle vulnerabilità è finito e ha lasciato il suo lock. Ogni verifica ha tre minuti (cinque l'ambiente degli agenti e il confronto con le liste), tutte insieme quindici, il controllo profondo trenta, il download delle liste tre; allo scadere una verifica si ferma, ciò che ha trovato resta, e il report dice cosa manca. Se il processo non finisce da solo viene ucciso, con tutto ciò che ha avviato, e il report lo dice. Qualunque cosa gli succeda, il controllo delle vulnerabilità successivo parte in orario.
+Il controllo gira in un processo a sé, dopo che il controllo delle vulnerabilità è finito e ha lasciato il suo lock. Ogni verifica ha tre minuti (cinque l'ambiente degli agenti e il confronto con le liste), tutte insieme quindici, il controllo profondo trenta, il download delle liste tre; allo scadere una verifica si ferma, ciò che ha trovato resta, e il report dice cosa manca. Dentro una verifica ogni file ha i suoi secondi (cinque per leggerlo e capirlo, quarantacinque per una cosa che si esegue, con i suoi script e la sua firma): passati quelli, il file è indicato come non esaminato e si passa al prossimo.
+
+Se il processo non finisce in tempo viene ucciso, con tutto ciò che ha avviato. Comunque finisca (ucciso alla scadenza, ucciso da altro, caduto, uscito con un errore) il report del giorno dice che non ha finito (`stopped` e `stopped_why` nel JSON) e arriva una notifica. Viene ucciso anche quando si ferma il controllo giornaliero, e finisce da solo se questo viene ucciso di colpo; dopo un Ctrl-C su `vulnwatch run` non parte. Qualunque cosa gli succeda, il controllo delle vulnerabilità successivo parte in orario.
+
+## Tetti
+
+Un file ostile non deve riempire il report, il disco o la memoria. Da un file al massimo 200 voci per ogni gravità, da una verifica al massimo 10.000 registrate e 1.000 per ogni altra gravità, al massimo 1.000 righe di cose non esaminate; in un file di impostazioni si seguono 300 hook e 300 server, e un file che ne ha di più è lui stesso «da guardare». I nomi si accorciano. Ciò che resta fuori è elencato come non esaminato («limite»), e ciò che se ne sapeva ieri si conserva. Le cose piccole non occupano mai il posto di quelle gravi.
+
+Con questi tetti il report peggiore è di qualche megabyte. Quello che vulnwatch non può promettere è lo spazio su un disco già pieno: allora non si scrive nessun report, né questo né quello delle vulnerabilità, e resta solo la notifica.
 
 ## Le liste di malware
 
 Vengono entrambe per intero da GitHub, da due host che erano già permessi (`api.github.com`, `raw.githubusercontent.com`): una richiesta per l'ultimo commit, una per l'elenco dei suoi file, poi solo i file cambiati (156 richieste e circa un minuto la prima volta e la domenica, 2 richieste al giorno quando non cambia nulla). Non si chiede altro, e niente in una richiesta dipende da questo Mac.
 
-**Integrità.** Ogni file deve combaciare con l'hash blob di Git che il suo commit dichiara. Una nuova versione viene scaricata e controllata per intero, in memoria, e sostituisce la vecchia in una sola transazione, o per niente: un file malformato, un download fallito o una lista che perderebbe più di un decimo degli hash lasciano in uso la copia precedente, e il report lo dice. I 15 file che le note di ESET stessa chiamano puliti o legittimi sono esclusi.
+**Integrità.** Ogni file deve combaciare con l'hash blob di Git che il suo commit dichiara. Una nuova versione viene scaricata e controllata per intero, in memoria, e sostituisce la vecchia in una sola transazione, o per niente: un file malformato, un download fallito o una lista che perderebbe più di un decimo degli hash lasciano in uso la copia precedente, e il report lo dice. Se la lista si è accorciata davvero, guarda perché sulla sua pagina e lancia `vulnwatch accept-list <nome> <numero>` con il numero scritto nel report: il controllo successivo accetta una versione di quella dimensione circa, una volta sola. I 15 file che le note di ESET stessa chiamano puliti o legittimi sono esclusi.
 
 | Lista | Licenza | Dimensione (nov 2026) | Uso |
 |---|---|---|---|
@@ -132,7 +156,9 @@ Spenta di base. Per accenderla metti `"host": {"quarantine": true}` in `config/c
 2. il file viene aperto e identificato; si controllano hash, firma e altri nomi;
 3. se lo lancia un tuo agente di avvio, `launchctl bootout` lo scarica prima, ma solo se il servizio attivo è stato caricato proprio da quel file, e mai uno di Apple o quello di vulnwatch;
 4. viene spostato con una sola rinomina atomica in `~/Library/Application Support/vulnwatch/quarantine/<data>/<id>/`, ricontrollato dopo lo spostamento e lasciato senza permessi (una lista di controllo degli accessi, se c'era, resta; la cartella è chiusa a tutti gli altri);
-5. l'esito va in `actions.jsonl`. Uno spostamento interrotto a metà viene completato o annullato dal controllo successivo.
+5. l'esito va in `actions.jsonl`.
+
+**Uno spostamento interrotto a metà** (il processo è stato ucciso) viene guardato dal controllo successivo, a quarantena accesa: se l'elemento è proprio il file della nota, col contenuto che corrispondeva, si chiude; altrimenti torna dov'era, mai sopra qualcos'altro, o resta intero nella cartella, segnato «spostato per errore», e `vulnwatch restore <id>` può riprenderlo. Se non si era spostato niente, l'agente che era stato scaricato si ricarica. Ogni esito è nel report. A quarantena spenta non si tocca niente, e il report elenca l'elemento come interrotto. Uno spostamento che non potrebbe finire prima che il processo venga ucciso non si comincia.
 
 **Non si sposta mai:**
 - niente in `/System`, `/usr` (tranne `/usr/local`), `/bin`, `/sbin` o `/Library/Apple`, comunque sia scritto il percorso;
@@ -141,11 +167,11 @@ Spenta di base. Per accenderla metti `"host": {"quarantine": true}` in `config/c
 - pacchetti raggiunti da un collegamento fuori dal loro progetto, o in una cartella in cui vulnwatch non entra;
 - file su un altro volume: vulnwatch sposta, non copia e non cancella;
 - ciò che hai rimesso una volta: viene riferito, non spostato di nuovo;
-- niente oltre **dieci al giorno**, sommando tutti i giri: se le corrispondenze di oggi passassero dieci, nessuna delle nuove si sposta, perché sembra una lista sbagliata. Vuol dire anche che chi lascia undici copie innocue di un file in lista può fermare la quarantena per quel giorno; il report le mostra tutte.
+- niente oltre **dieci al giorno**, sommando tutti i giri e senza contare ciò che avevi rimesso: se le corrispondenze di oggi passassero dieci, nessuna delle nuove si sposta, perché sembra una lista sbagliata. Vuol dire anche che chi lascia undici copie innocue di un file in lista può fermare la quarantena per quel giorno; il report le mostra tutte.
 
 I file che richiedono l'amministratore (per esempio in `/Library/LaunchDaemons`) vengono riferiti come non spostati.
 
-**Rimettere a posto:** `vulnwatch restore` elenca cosa c'è in quarantena, `vulnwatch restore <id>` rimette l'elemento dov'era, con lo stesso contenuto, permessi (esclusi i bit speciali come setuid), date e attributi, e ricarica il suo agente di avvio se era caricato. Si rifiuta se qualcos'altro ha preso quel nome, se la cartella non c'è più o è diventata un collegamento, o se il contenuto è cambiato in quarantena, pacchetti compresi.
+**Rimettere a posto:** `vulnwatch restore` elenca cosa c'è in quarantena, `vulnwatch restore <id>` rimette l'elemento dov'era, con lo stesso contenuto, permessi (esclusi i bit speciali come setuid), date e attributi, e ricarica il suo agente di avvio se era caricato. Si rifiuta se qualcos'altro ha preso quel nome, se la cartella non c'è più o è diventata un collegamento, o se il contenuto è cambiato in quarantena, pacchetti compresi. Un elemento segnato «spostato per errore» torna così com'è.
 
 **Disinstallare:** `--uninstall --purge` si rifiuta finché c'è qualcosa in quarantena. `--uninstall` da solo lascia lì i file ma toglie il comando `restore`: rimettili prima, o reinstalla dopo. Senza vulnwatch, ogni elemento è `quarantine/<data>/<id>/item`, e `meta.json` accanto contiene percorso e permessi originali.
 

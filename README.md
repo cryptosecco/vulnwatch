@@ -205,8 +205,9 @@ Mode:        shadow (reports only, never applies anything on its own)
 | `vulnwatch run` | runs the daily check now |
 | `vulnwatch host` | checks this Mac now (`--deep` adds Sunday's check) |
 | `vulnwatch restore` | lists what is in quarantine; with an id, puts it back |
+| `vulnwatch accept-list <name> <number>` | accepts that a malware list has become shorter, with the number written in the report |
 
-Logs are in `~/Library/Logs/vulnwatch/`. `actions.jsonl` records every change vulnwatch made, quarantine included, and `requests-<date>.log` lists every HTTP request vulnwatch made (in `run`, `host` and `apply`). The host report is `host-<date>.md` and `.json`, next to the other one; `vulnwatch ignore` works on its ids too.
+Logs are in `~/Library/Logs/vulnwatch/`. `actions.jsonl` records every change vulnwatch made, quarantine included, and `requests-<date>.log` lists every HTTP request vulnwatch made (in `run`, `host` and `apply`). The host report is `host-<date>.md` and `.json` (local date, kept 90 days), next to the other one; `vulnwatch ignore` works on its ids too.
 
 ## Turning on the automatic lane
 

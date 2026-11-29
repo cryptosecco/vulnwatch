@@ -8,12 +8,15 @@ It **reads and reports**. The only thing it can ever change is to move known mal
 
 ## The report
 
-`host-<date>.md` and `host-<date>.json`, next to the vulnerability report. Every entry has a stable id.
+`host-<date>.md` and `host-<date>.json`, next to the vulnerability report. Every entry has a stable id. The date is the local one, as for Sunday's deep check and for the quarantine folders (the vulnerability report is named after the UTC date: at half past seven in the morning the two are the same in Europe and in the Americas). Host reports older than 90 days are removed, never the last ten days of them and never a vulnerability report.
 
 - **First run:** everything is new and becomes the baseline.
 - **After that:** the report compares with the baseline of the day before and shows what is new, changed or gone. A second run on the same day compares with the same baseline, so the morning's differences do not disappear.
 - **Serious first:** what is serious and new or changed opens the report, and every check keeps its share of the room.
 - **Still open:** serious entries from the days before stay listed, one line each, until they are fixed or you run `vulnwatch ignore <id> --reason "…"`. An ignored entry comes back if it changes. Known malware cannot be ignored.
+- **In quarantine:** what was moved and is still there, every day until you put it back or delete it. It is never called gone.
+- **The same thing in many places** (a skill synchronised into several folders, a hook repeated in several settings files) is one entry that lists the other places; the baseline keeps every one of them. Ignoring it ignores its identical copies; a copy that appears later, or that changes, is shown.
+- **What settles:** commands whose scripts cannot be found are one entry for each file, "to look at" when it is new or changes and minor afterwards; a Telegram bot in a script of yours is serious when it appears or changes and "to look at" while it stays as it was. On the first run both start from the milder one.
 - **Not examined:** what could not be read, and why. It is never counted as clean, and what was there yesterday is not called gone: it stays open, marked "not looked at today".
 - **Agents' memory** changes all day, so it gets one line; a suspicious pattern in it is still an alarm.
 - **Paths** are shown exactly; a character that could deceive is written out as `\u{…}`.
@@ -22,7 +25,9 @@ Severities: *critical* (known malware), *serious*, *to look at*, *minor*, and *r
 
 ### Numbers to keep outside this Mac
 
-The head of the report, and `integrity` in the JSON, give the SHA-256 of the baseline used and of the one saved, and for each malware list the number of hashes, a digest and the version. Whoever receives the report elsewhere (a mail, another machine) can check that tomorrow's "used" is today's "saved", and that a list does not change while its version stays the same. vulnwatch itself raises an alarm when a list changes here without a new version upstream, and downloads the lists again from scratch on Sundays.
+The head of the report, and `integrity` in the JSON, give the SHA-256 of the baseline used and of the one saved; for each malware list the number of hashes, a digest and the version; and a count and a digest of what you ignore and of what you put back from quarantine. The digest of a list covers its hashes, their files and the day each was first seen here. Whoever receives the report elsewhere (a mail, another machine) can check that tomorrow's "used" is today's "saved", that a list does not change while its version stays the same, and that nothing was ignored or put back that you did not. vulnwatch itself raises an alarm when a list changes here without a new version upstream, makes all its hashes wait again as if they were new, and downloads the lists from scratch on Sundays.
+
+The numbers do not protect against someone who rewrites the report itself before you have read it: compare them with copies kept elsewhere, not with yesterday's file on this disk.
 
 ## What it checks
 
@@ -56,7 +61,17 @@ Folders deeper than that are not followed: give each its own path.
 
 ## Patterns and context
 
-Files that talk about security name the very patterns this check looks for. In text that an agent reads, a pattern in quotation marks or in a code span is recorded without an alarm when the same sentence forbids it or says to look out for it, and counts as minor when it stands in a list introduced that way inside a document about security. An order is never excused by the words around it. In scripts and in text that runs by itself (hook commands, git hooks, shell startup files, launch agents) there is no excuse except a comment.
+Files that talk about security name the very patterns this check looks for. In doubt it is reported. Only this is taken into account, and only in text that an agent reads:
+
+| In the text | It counts as |
+|---|---|
+| a quotation (quotation marks or code span) right after a prohibition that governs the verb, with no condition before and nothing after it in the sentence: never run, do not execute, avoid using `…` | recorded, no alarm |
+| the same as a list, all made of quotations, introduced by a line such as "Never run:", in a document about security | minor |
+| something to look out for, in a document about security ("look for", "flag phrases such as", a list introduced that way), or a phrase in quotation marks that its own paragraph calls data or an example | "to look at" instead of serious; never in `CLAUDE.md`, `AGENTS.md` and the other files agents always obey |
+| a download whose only address is a well-known installer's or a name reserved for examples, over HTTPS and with options that cannot change where it comes from | recorded, no alarm |
+| the name of a data-collecting host without an address or a command that sends | recorded, no alarm |
+
+A prohibition somewhere else in the sentence ("To avoid problems, run …") or with a condition ("never run … without sudo") excuses nothing. In scripts and in text that runs by itself (hook commands, git hooks, shell startup files, launch agents) there is no excuse except a comment, and a line that only looks like a comment is not one. What is set aside never uses up the room of what counts. On a line of more than a thousand characters (a minified file) a secret and an address count as serious within a hundred characters, as "to look at" further apart.
 
 Invisible characters are reported too: hidden tags, variation selectors and changes of direction as serious, isolated zero-width characters as minor (sixteen close together are a message, and serious). Emoji, right-to-left text and the scripts that need them are let through.
 
@@ -84,20 +99,29 @@ Every report repeats the main points, because silence about these is not good ne
   - a command written in pieces or in a variable (`c''url`, `$C`), reversed, or in `printf` escapes;
   - code fetched from inside a language (`urlopen`, `fetch`, `open-uri`, `LWP`) and executed, and decoders such as `bytes.fromhex` or `decode_base64`;
   - whole folders or the environment sent away (`tar ~/.ssh | curl`, `env | curl`), tokens in DNS queries;
-  - injection in other words or languages, broken over two lines, in images or in web pages.
-- **The baseline, the lists and the quarantine** live in your own folder: a program running as you could edit the baseline to hide something, remove a hash, or **add** a hash so that a harmless file of yours is moved. The numbers at the head of the report make that visible to whoever keeps them elsewhere; quarantine can always be undone.
+  - injection in other words or languages, broken over two lines, in images or in web pages;
+  - in a hook or a server, what runs through something else: `make -C`, `npm run`, `python3 -m`, a command found on the PATH, `find -exec`, `eval "$(script)"`, a list piped to `xargs`. The default value of a variable is followed and said; a command longer than 20,000 characters, with more than 500 parts or 50 scripts, or with shells nested more than three deep is "not resolved" and worth a look.
+- **The baseline, the lists and the quarantine** live in your own folder: a program running as you could edit the baseline to hide something, remove a hash, or **add** a hash so that a harmless file of yours is moved. The numbers at the head of the report make that visible to whoever keeps them elsewhere; quarantine can always be undone. With quarantine on, a note of an interrupted move planted there can make the next check load again a launch agent of yours, or put a file where the note says if nothing is there: whoever can write it could already do both.
 
 You can give Full Disk Access to `/usr/bin/python3`, and vulnwatch would then read the TCC databases. That permission would extend to every other Python script, so the default is not to need it.
 
 ## Deadlines
 
-The check runs in a process of its own, after the vulnerability check has finished and released its lock. Each check has three minutes (five the agents' environment and the comparison with the lists), all of them together fifteen, the deep check thirty, the download of the lists three; at the end of its time a check stops, what it had found stays, and the report says what is missing. If the process does not end by itself it is killed, with everything it started, and the report says so. Whatever happens to it, the next vulnerability check starts on time.
+The check runs in a process of its own, after the vulnerability check has finished and released its lock. Each check has three minutes (five the agents' environment and the comparison with the lists), all of them together fifteen, the deep check thirty, the download of the lists three; at the end of its time a check stops, what it had found stays, and the report says what is missing. Inside a check every file has its own seconds (five to read and understand it, forty-five for something that runs with its scripts and its signature): past them that file is named as not examined and the next one starts.
+
+If the process does not end in time it is killed, with everything it started. However it ends (killed at the deadline, killed by something else, crashed, ended with an error) the report of the day says that it did not finish (`stopped` and `stopped_why` in the JSON) and you get a notification. It is also killed when the daily run is stopped, and ends by itself when the run is killed outright; after Ctrl-C on `vulnwatch run` it does not start. Whatever happens to it, the next vulnerability check starts on time.
+
+## Limits
+
+A hostile file must not fill the report, the disk or the memory. From one file at most 200 entries of each severity, from one check at most 10,000 recorded ones and 1,000 of each other severity, at most 1,000 rows of what was not examined; in one settings file 300 hooks and 300 servers are followed, and a file with more is itself "to look at". Names are cut. What is left out is listed as not examined ("limit"), and what was known of it yesterday is kept. Small things never use up the room of serious ones.
+
+With these limits the worst report is a few megabytes. What vulnwatch cannot promise is room on a disk that is already full: then no report can be written, this one or the vulnerability one, and a notification is all that is left.
 
 ## The malware lists
 
 Both come whole from GitHub, through two hosts that were already allowed (`api.github.com`, `raw.githubusercontent.com`): one request for the latest commit, one for the list of its files, then only the files that changed (156 requests and about a minute the first time and on Sundays, 2 requests a day when nothing changed). Nothing else is asked, and nothing in a request depends on this Mac.
 
-**Integrity.** Each file must match the Git blob hash that its commit declares. A new version is downloaded and checked whole, in memory, and replaces the old one in one transaction, or not at all: a malformed file, a failed download, or a list that would lose more than a tenth of its hashes leave the previous copy in use, and the report says so. The 15 files that ESET's own notes call clean or legitimate are left out.
+**Integrity.** Each file must match the Git blob hash that its commit declares. A new version is downloaded and checked whole, in memory, and replaces the old one in one transaction, or not at all: a malformed file, a failed download, or a list that would lose more than a tenth of its hashes leave the previous copy in use, and the report says so. If the list has really become shorter, check why on its page and run `vulnwatch accept-list <name> <number>` with the number written in the report: the next check accepts a version of about that size, once. The 15 files that ESET's own notes call clean or legitimate are left out.
 
 | List | Licence | Size (Nov 2026) | Use |
 |---|---|---|---|
@@ -132,7 +156,9 @@ Off by default. To turn it on, set `"host": {"quarantine": true}` in `config/con
 2. the file is opened and identified; its hash, its signature and its other names are checked;
 3. if a launch agent of yours runs it, `launchctl bootout` unloads that agent first, but only if the running service was loaded from that very file, and never one of Apple's or vulnwatch's own;
 4. it is moved with one atomic rename to `~/Library/Application Support/vulnwatch/quarantine/<date>/<id>/`, checked again after the move, and left without permissions (an access control list, if it had one, stays; the folder is closed to everyone else);
-5. the outcome is written to `actions.jsonl`. A move interrupted halfway is completed or undone by the next check.
+5. the outcome is written to `actions.jsonl`.
+
+**A move interrupted halfway** (the process was killed) is looked at by the next check, while quarantine is on: if the item is the very file of the note, with the content that matched, it is closed; otherwise it goes back where it was, never over something else, or stays whole in the folder, marked "moved by mistake", where `vulnwatch restore <id>` can take it. If nothing had been moved, the agent that had been unloaded is loaded again. Every outcome is in the report. With quarantine off nothing is touched, and the report lists the item as interrupted. A move that could not finish before the process is killed is not started.
 
 **Never moved:**
 - anything in `/System`, `/usr` (except `/usr/local`), `/bin`, `/sbin` or `/Library/Apple`, however the path is written;
@@ -141,11 +167,11 @@ Off by default. To turn it on, set `"host": {"quarantine": true}` in `config/con
 - packages reached through a link out of their project, or in a folder vulnwatch does not enter;
 - files on another volume: vulnwatch moves, it never copies or deletes;
 - what you put back once: it is reported, not moved again;
-- anything beyond **ten in a day**, all runs included: if today's matches would pass ten, none of the new ones is moved, because that looks like a bad list. This also means that someone who drops eleven harmless copies of a listed file can stop the quarantine for that day; the report shows all of them.
+- anything beyond **ten in a day**, all runs included, what you had put back not counted: if today's matches would pass ten, none of the new ones is moved, because that looks like a bad list. This also means that someone who drops eleven harmless copies of a listed file can stop the quarantine for that day; the report shows all of them.
 
 Files that need the administrator (for example in `/Library/LaunchDaemons`) are reported as not moved.
 
-**Putting it back:** `vulnwatch restore` lists what is in quarantine, `vulnwatch restore <id>` puts the item back where it was, with the same content, permissions (special bits such as setuid excepted), dates and attributes, and loads its launch agent again if it was loaded. It refuses if something else has taken the name, if the folder is gone or has become a link, or if the content changed in quarantine, packages included.
+**Putting it back:** `vulnwatch restore` lists what is in quarantine, `vulnwatch restore <id>` puts the item back where it was, with the same content, permissions (special bits such as setuid excepted), dates and attributes, and loads its launch agent again if it was loaded. It refuses if something else has taken the name, if the folder is gone or has become a link, or if the content changed in quarantine, packages included. An item marked "moved by mistake" goes back as it is.
 
 **Uninstalling:** `--uninstall --purge` refuses while something is in quarantine. `--uninstall` alone keeps the files there but removes the `restore` command: put them back first, or reinstall later. Without vulnwatch, each item is `quarantine/<date>/<id>/item`, and `meta.json` next to it holds its original path and permissions.
 

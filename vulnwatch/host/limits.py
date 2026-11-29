@@ -106,7 +106,7 @@ def supervise(argv: List[str], seconds: float) -> Optional[int]:
     It is killed also when this process is asked to stop; when this process is killed outright, `follow_parent` sees to it.
     """
     main = threading.current_thread() is threading.main_thread()
-    old = {x: signal.signal(x, _stopped) for x in (signal.SIGTERM, signal.SIGHUP)} if main else {}
+    old = {x: signal.signal(x, _stopped) for x in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(x) != signal.SIG_IGN} if main else {}
     env = dict(os.environ, **{_PARENT: str(os.getpid()), _UNTIL: repr(clock() + seconds)})
     p = None
     try:
