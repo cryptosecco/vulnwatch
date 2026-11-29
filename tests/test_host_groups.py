@@ -265,6 +265,22 @@ class KnownEndpointTest(GroupCase):
     def severity(self, s):
         return [(e.severity, s.status[e.id]) for e in self.of(s, "text_pattern") if "bot_endpoint" in e.reasons]
 
+    def test_what_changes_only_inside_a_secret_is_declared(self):
+        """Secrets are taken out before the fingerprint, so this is not seen: the documents must say so."""
+        line = "BOT_TOKEN=%s\ncurl -s \"https://api.telegram.org/bot$BOT_TOKEN/sendMessage?chat_id=%s&text=hi\"\n"
+        self.h.put("home/bin/notify.sh", line % ("one", 1))
+        self.hooks("home/.claude/settings.json", "bash ~/bin/notify.sh")
+        self.go()
+        self.h.put("home/bin/notify.sh", line % ("two", 2))
+        s = self.go(1)
+        self.assertEqual({s.status[e.id] for e in s.entries if e.path.endswith("notify.sh")}, {"same"})
+        docs = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs")
+        for name, title in (("host.md", "## What it cannot see"), ("host.it.md", "## Cosa non vede")):
+            with open(os.path.join(docs, name), encoding="utf-8") as f:
+                section = f.read().split(title)[1].split("\n## ")[0]
+            self.assertIn("`BOT_TOKEN=…`", section, name)
+            self.assertIn("`chat_id`", section, name)
+
     def test_a_bot_that_was_there_from_the_start(self):
         self.h.put("home/bin/notify.sh", self.BOT)
         self.hooks("home/.claude/settings.json", "bash ~/bin/notify.sh")
