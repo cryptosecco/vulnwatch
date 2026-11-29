@@ -3,7 +3,7 @@ import os
 import plistlib
 import re
 import sqlite3
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 from ..sanitize import clean_text
 from .common import blind, guarded, on_disk, program_reasons, run_steps, worst_of
@@ -41,19 +41,52 @@ _APPS = {"Google/Chrome": "Google Chrome.app", "Google/Chrome Beta": "Google Chr
          "com.operasoftware.Opera": "Opera.app"}
 
 
+_MAX_FOLDERS = 5000
+
+
+def _applications(ctx: HostContext) -> Optional[Set[str]]:
+    """The names of all that is installed or running. None: something could not be looked at."""
+    names: Set[str] = set()
+    try:
+        for p in ctx.processes():
+            names.update(fold(x) for x in p.path.split("/") if x.lower().endswith(".app"))
+    except Exception:  # noqa: BLE001
+        return None
+    stack = list(dict.fromkeys(list(ctx.cfg.app_dirs) + [ctx.sys("/Applications"), ctx.user("Applications")]))
+    looked = 0
+    while stack:
+        d = stack.pop()
+        looked += 1
+        if looked > _MAX_FOLDERS or ctx.guard.blocked(d):
+            return None
+        try:
+            for e in list_dir(d):
+                app = e.name.lower().endswith(".app")
+                if app:
+                    names.add(fold(e.name))
+                if e.is_symlink():
+                    if not app:
+                        return None  # it may be a folder of applications somewhere else
+                    names.add(fold(os.path.basename(os.readlink(e.path))))
+                elif not app and e.is_dir(follow_symlinks=False):
+                    stack.append(e.path)
+        except ReadError as e:
+            if e.reason != "missing":
+                return None
+        except OSError:
+            return None
+    return names
+
+
 def _installed(ctx: HostContext, browser: str) -> bool:
-    """False only when its application is known, and every folder of applications was looked at and does not have it."""
+    """False only when its application is known, is not running, and every folder of applications, however deep, was looked
+    at and does not have it."""
     app = _APPS.get(browser)
     if app is None:
         return True
-    for d in dict.fromkeys(list(ctx.cfg.app_dirs) + [ctx.sys("/Applications"), ctx.user("Applications")]):
-        try:
-            if any(fold(e.name) == fold(app) for e in list_dir(d)):
-                return True
-        except ReadError as e:
-            if e.reason != "missing":
-                return True
-    return False
+    if not ctx.applications:
+        ctx.applications.append(_applications(ctx))
+    return ctx.applications[0] is None or fold(app) in ctx.applications[0]
 
 
 def _strings(v) -> List[str]:

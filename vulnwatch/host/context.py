@@ -58,6 +58,8 @@ class HostContext:
     signer: Signer = None
     # real path -> why it is hashed against the malware lists
     candidates: Dict[str, str] = field(default_factory=dict)
+    # What is installed or running, asked once (None: not everything could be looked at).
+    applications: List[Optional[set]] = field(default_factory=list)
     # (plist path, label, program real path or "")
     agents: List[Tuple[str, str, str]] = field(default_factory=list)
 

@@ -81,6 +81,50 @@ class SpywareTest(unittest.TestCase):
             self.assertEqual((e.severity, "browser_gone" in e.reasons), (unknown.severity, False), where)
             os.rmdir(self.h.path(where))
 
+    def chrome(self):
+        return by_kind(self.check(), "extension")[0]
+
+    def test_a_browser_in_a_folder_of_its_own_is_there(self):
+        self.browser(exts=[(IDS[0], 3, self.ext(permissions=["debugger"]))], installed=False)
+        os.makedirs(self.h.path("root/Applications/Tools/Deep/Down/There"))
+        gone = self.chrome()
+        self.assertIn("browser_gone", gone.reasons)
+        for where in ("root/Applications/Browsers/Google Chrome.app", "home/Applications/a/b/c/d/e/google chrome.app"):
+            os.makedirs(self.h.path(where))
+            e = self.chrome()
+            self.assertEqual(("browser_gone" in e.reasons, e.severity), (False, "medium"), where)
+            os.rmdir(self.h.path(where))
+        # Not inside another application: that is not where a browser is.
+        os.makedirs(self.h.path("root/Applications/Other.app/Contents/Google Chrome.app"))
+        self.assertIn("browser_gone", self.chrome().reasons)
+
+    def test_a_browser_that_is_running_is_there(self):
+        self.browser(exts=[(IDS[0], 3, self.ext(permissions=["debugger"]))], installed=False)
+        self.h.proc(self.h.path("home/Downloads/Google Chrome.app/Contents/MacOS/Google Chrome"))
+        self.assertNotIn("browser_gone", self.chrome().reasons)
+
+    def test_when_in_doubt_a_browser_is_there(self):
+        self.browser(exts=[(IDS[0], 3, self.ext(permissions=["debugger"]))], installed=False)
+        shut = self.h.path("root/Applications/Shut")
+        os.makedirs(shut)
+        self.assertIn("browser_gone", self.chrome().reasons)
+        os.chmod(shut, 0)
+        self.assertNotIn("browser_gone", self.chrome().reasons, "a folder that cannot be read")
+        os.chmod(shut, 0o755)
+        link = self.h.path("root/Applications/Games")
+        os.symlink("/Volumes/Other/Games", link)
+        self.assertNotIn("browser_gone", self.chrome().reasons, "a folder elsewhere")
+        os.unlink(link)
+        os.symlink("/Volumes/Other/Google Chrome.app", link + ".app")
+        self.assertNotIn("browser_gone", self.chrome().reasons, "a link to the browser")
+        os.unlink(link + ".app")
+        os.symlink("/System/Other.app", link + ".app")
+        self.assertIn("browser_gone", self.chrome().reasons, "a link to something else")
+        with mock.patch.object(spyware, "_MAX_FOLDERS", 1):
+            self.assertNotIn("browser_gone", self.chrome().reasons, "too many folders")
+        with mock.patch.object(self.h, "procs", None):
+            self.assertNotIn("browser_gone", self.chrome().reasons, "no list of what runs")
+
     def test_a_browser_is_not_called_gone_when_nobody_looked(self):
         self.browser(exts=[(IDS[0], 3, self.ext())], installed=False)
         d = self.h.path("root/Applications")
