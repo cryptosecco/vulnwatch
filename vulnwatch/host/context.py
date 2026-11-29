@@ -52,6 +52,7 @@ class HostContext:
     actions_log: str
     root: str = ""
     path_env: str = ""
+    until: Optional[float] = None  # when this process will be killed, on limits.clock()
     processes: Callable[[], List[Process]] = None
     guard: Guard = None
     signer: Signer = None

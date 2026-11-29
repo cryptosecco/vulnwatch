@@ -146,12 +146,16 @@ def _host(cfg: Config, dev: bool, deep: bool, notify) -> int:
     now = datetime.now(timezone.utc)
     seconds = limits.kill_after(deep or is_sunday(now), cfg.host.quarantine and not dev)
     code = limits.supervise(_worker_argv(dev, deep), seconds)
-    if code is None:
+    if code not in (0, 4):
+        # Whatever happened to it, a report that is missing or half written must not look like a clean one.
         try:
-            mark_stopped(os.path.join(cfg.state_dir, "reports"), now)
-        except OSError:
+            mark_stopped(os.path.join(cfg.state_dir, "reports"), now, "deadline" if code is None else "ended")
+        except Exception:  # noqa: BLE001
             pass
-        notify(t("vulnwatch: the check of this Mac was stopped at its deadline", "vulnwatch: il controllo di questo Mac è stato fermato alla scadenza"))
+        if code is None:
+            notify(t("vulnwatch: the check of this Mac was stopped at its deadline", "vulnwatch: il controllo di questo Mac è stato fermato alla scadenza"))
+        elif code != 3:  # on 3 the process has said it itself
+            notify(t("vulnwatch: the check of this Mac ended before it had finished", "vulnwatch: il controllo di questo Mac è terminato prima di aver finito"))
         return 3
     if code == 4 and _lock_age_hours(os.path.join(cfg.state_dir, "host.lock")) > _STALE_HOST_HOURS:
         notify(t("vulnwatch: the check of this Mac is stuck", "vulnwatch: il controllo di questo Mac è bloccato"))
@@ -159,6 +163,8 @@ def _host(cfg: Config, dev: bool, deep: bool, notify) -> int:
 
 
 def _host_worker(cfg: Config, dev: bool, deep: bool, notify) -> int:
+    limits.follow_parent()
+    until = limits.until()
     run, store = Runner(), Store(os.path.join(cfg.state_dir, "state.db"))
     now = datetime.now(timezone.utc)
     deep = deep or is_sunday(now)
@@ -169,7 +175,9 @@ def _host_worker(cfg: Config, dev: bool, deep: bool, notify) -> int:
         errors = sync_lists(fetcher, store, now, cfg, tmp, fresh=deep)
         _write_request_log(cfg, now, fetcher)
         report_dir = os.path.join(cfg.state_dir, "reports")
-        code, summary = run_host(_host_context(cfg, run, store, now), report_dir, deep, dev, notify, errors)
+        ctx = _host_context(cfg, run, store, now)
+        ctx.until = until
+        code, summary = run_host(ctx, report_dir, deep, dev, notify, errors)
         print("Host report: %s" % os.path.join(report_dir, "host-%s.md" % summary.date))
         return code
     except Exception as e:  # noqa: BLE001
@@ -353,6 +361,7 @@ def main(argv: List[str], config_path: Optional[str] = None, notifier=None) -> i
         if is_run and _lock_age_hours(lock_path) > _STALE_LOCK_HOURS:
             notify(t("vulnwatch: run stuck for more than %d hours", "vulnwatch: esecuzione bloccata da più di %d ore") % _STALE_LOCK_HOURS)
         return 4
+    interrupted = False
     try:
         try:
             if is_run:
@@ -362,11 +371,17 @@ def main(argv: List[str], config_path: Optional[str] = None, notifier=None) -> i
             if args.cmd == "restore":
                 return _restore(cfg, args.id)
             return _apply(cfg, dev, args.id, args.accept_fresh)
+        except (KeyboardInterrupt, SystemExit):
+            interrupted = True  # whoever stopped the run did not ask for anything else
+            raise
         finally:
             lock.__exit__(None, None, None)
     finally:
-        if is_run and cfg.host.enabled and not problems:
+        if is_run and cfg.host.enabled and not problems and not interrupted:
             try:
                 _host(cfg, dev, False, notify)
             except Exception:  # noqa: BLE001 - the vulnerability check has its own outcome
-                notify(t("vulnwatch: the check of this Mac failed, see the logs", "vulnwatch: il controllo di questo Mac è fallito, vedi i log"))
+                try:
+                    notify(t("vulnwatch: the check of this Mac failed, see the logs", "vulnwatch: il controllo di questo Mac è fallito, vedi i log"))
+                except Exception:  # noqa: BLE001
+                    pass

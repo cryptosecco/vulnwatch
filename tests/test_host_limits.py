@@ -3,7 +3,9 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -14,6 +16,8 @@ from vulnwatch.host.agents import parse_toml
 from vulnwatch.host.fs import loads
 from vulnwatch.host.redact import redact
 from vulnwatch.host.runner import run_host
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class LimitTest(unittest.TestCase):
@@ -130,6 +134,75 @@ class SuperviseTest(unittest.TestCase):
                 else:
                     self.fail("%s is still there" % name)
 
+    def wait_gone(self, pid, seconds=10):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        os.kill(pid, signal.SIGKILL)
+        self.fail("%d is still there" % pid)
+
+    def parent(self, d, worker):
+        """A process that supervises another one, as `vulnwatch run` does; returns it and the two pids below it."""
+        code = ("import sys; sys.path.insert(0, %r)\nfrom vulnwatch.host import limits\n"
+                "limits.supervise([sys.executable, '-c', %r], 60)\n" % (REPO, worker))
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pids = []
+        for name in ("self", "child"):
+            path, end = os.path.join(d, name), time.monotonic() + 20
+            while not (os.path.exists(path) and os.path.getsize(path)) and time.monotonic() < end:
+                time.sleep(0.05)
+            with open(path) as f:
+                pids.append(int(f.read()))
+        return p, pids
+
+    WORKER = ("import sys; sys.path.insert(0, %r)\nimport os, subprocess, time, signal\nfrom vulnwatch.host import limits\n"
+              "signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+              "limits.follow_parent()\n"
+              "c = subprocess.Popen(['/bin/sleep', '60'])\n"
+              "open(%r + '/child', 'w').write(str(c.pid)); open(%r + '/self', 'w').write(str(os.getpid()))\ntime.sleep(60)\n")
+
+    def test_the_parent_is_stopped(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGKILL):
+            with tempfile.TemporaryDirectory() as d:
+                p, pids = self.parent(d, self.WORKER % (REPO, d, d))
+                p.send_signal(sig)
+                p.wait(timeout=20)
+                for pid in pids:
+                    self.wait_gone(pid)
+
+    def test_a_worker_whose_parent_is_already_gone(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.Popen([sys.executable, "-c", self.WORKER % (REPO, d, d)], start_new_session=True,
+                                 env=dict(os.environ, VULNWATCH_PARENT="999999"))
+            self.assertEqual(p.wait(timeout=20), -signal.SIGKILL)
+
+    def test_nothing_watches_a_worker_started_by_hand(self):
+        before = threading.active_count()
+        self.assertNotIn("VULNWATCH_PARENT", os.environ)
+        limits.follow_parent()
+        self.assertEqual(threading.active_count(), before)
+        self.assertIsNone(limits.until())
+
+    def test_the_worker_knows_its_deadline(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out")
+            code = ("import sys; sys.path.insert(0, %r)\nimport os, time\nfrom vulnwatch.host import limits\n"
+                    "open(%r, 'w').write(repr((limits.until() - limits.clock(), 'VULNWATCH_UNTIL' in os.environ)))\n" % (REPO, out))
+            self.assertEqual(limits.supervise([sys.executable, "-c", code], 50), 0)
+            with open(out) as f:
+                left, still = eval(f.read())
+            self.assertTrue(40 < left <= 50, left)
+            self.assertFalse(still)
+
+    def test_signal_handlers_are_given_back(self):
+        before = [signal.getsignal(x) for x in (signal.SIGTERM, signal.SIGHUP)]
+        limits.supervise(["/usr/bin/true"], 5)
+        self.assertEqual([signal.getsignal(x) for x in (signal.SIGTERM, signal.SIGHUP)], before)
+
     def test_program_that_does_not_exist(self):
         self.assertEqual(limits.supervise(["/nonexistent/x"], 5), 127)
 
@@ -235,7 +308,7 @@ class RunHostLimitsTest(unittest.TestCase):
         for deep in (False, True):
             for quarantine in (False, True):
                 used = limits.LISTS + limits.TOTAL + (limits.DEEP if deep else 0) + (limits.OSV if quarantine else 0)
-                self.assertGreaterEqual(limits.kill_after(deep, quarantine) - used, 120)
+                self.assertGreaterEqual(limits.kill_after(deep, quarantine) - used, 600)
         self.assertLess(limits.kill_after(True, True), 6 * 3600)  # the next daily run is never late
 
     def test_the_agents_check_has_its_own_limit(self):

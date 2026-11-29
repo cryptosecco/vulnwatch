@@ -23,7 +23,7 @@ FILE = 5           # reading and understanding one file
 PROGRAM = 45       # one thing that runs, its scripts and its signature included
 TOTAL = 900        # all the checks together
 DEEP = 1800        # Sunday's
-GRACE = 300        # quarantine and reports, which are not interrupted halfway
+GRACE = 600        # quarantine and reports: a move that could not finish in the time left is not started
 
 
 class Timeout(BaseException):
@@ -93,24 +93,72 @@ def kill_after(deep: bool, quarantine: bool) -> int:
     return LISTS + (OSV if quarantine else 0) + TOTAL + (DEEP if deep else 0) + GRACE
 
 
+_PARENT, _UNTIL = "VULNWATCH_PARENT", "VULNWATCH_UNTIL"
+
+
+def _stopped(signum, frame):
+    raise SystemExit(128 + signum)
+
+
 def supervise(argv: List[str], seconds: float) -> Optional[int]:
-    """Run a program in a session of its own; at the deadline kill it with everything it started. None = killed."""
+    """Run a program in a session of its own; at the deadline kill it with everything it started. None = killed.
+
+    It is killed also when this process is asked to stop; when this process is killed outright, `follow_parent` sees to it.
+    """
+    main = threading.current_thread() is threading.main_thread()
+    old = {x: signal.signal(x, _stopped) for x in (signal.SIGTERM, signal.SIGHUP)} if main else {}
+    env = dict(os.environ, **{_PARENT: str(os.getpid()), _UNTIL: repr(clock() + seconds)})
+    p = None
     try:
-        p = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
-        return 127
-    try:
-        return p.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        pass
+        try:
+            p = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+        except OSError:
+            return 127
+        try:
+            return p.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            pass
     finally:
         # Also when it ended by itself: nothing it started may outlive it.
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        if p is not None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        for x, handler in old.items():
+            signal.signal(x, handler)
     try:
         p.wait(timeout=10)
     except subprocess.TimeoutExpired:
         pass  # stuck in the kernel: it holds its own lock, not the daily run's
     return None
+
+
+def clock() -> float:
+    """The same in every process, unlike time.monotonic(); it stands still while the Mac sleeps."""
+    return time.clock_gettime(time.CLOCK_UPTIME_RAW)
+
+
+def until() -> Optional[float]:
+    """When this process will be killed, on `clock`; None when nobody supervises it."""
+    try:
+        return float(os.environ.pop(_UNTIL))
+    except (KeyError, ValueError):
+        return None
+
+
+def follow_parent() -> None:
+    """In the supervised process: end, with everything it started, as soon as whoever started it is no longer there."""
+    try:
+        parent = int(os.environ.pop(_PARENT))
+    except (KeyError, ValueError):
+        return
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(0.5)
+        if os.getpgrp() == os.getpid():
+            os.killpg(os.getpid(), signal.SIGKILL)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    threading.Thread(target=watch, daemon=True).start()

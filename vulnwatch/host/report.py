@@ -328,24 +328,28 @@ def prune(out_dir: str, now: datetime) -> None:
             continue
 
 
-def mark_stopped(out_dir: str, now: datetime) -> None:
-    """The process was killed: say so in today's report, or write one that says only that."""
+def mark_stopped(out_dir: str, now: datetime, why: str) -> None:
+    """The process was killed, or ended by itself: say so in today's report, or write one that says only that."""
     date = now.strftime("%Y-%m-%d")
     md, js = os.path.join(out_dir, "host-%s.md" % date), os.path.join(out_dir, "host-%s.json" % date)
-    line = t("**The check of this Mac was stopped at its deadline: what is missing here was not examined.**",
-             "**Il controllo di questo Mac è stato fermato alla scadenza: ciò che manca qui non è stato esaminato.**")
+    line = (t("**The check of this Mac was stopped at its deadline: what is missing here was not examined.**",
+              "**Il controllo di questo Mac è stato fermato alla scadenza: ciò che manca qui non è stato esaminato.**") if why == "deadline" else
+            t("**The check of this Mac ended before it had finished: what is missing here was not examined.**",
+              "**Il controllo di questo Mac è terminato prima di aver finito: ciò che manca qui non è stato esaminato.**"))
     try:
         with open(md, encoding="utf-8") as f:
             text = f.read()
         with open(js, encoding="utf-8") as f:
             doc = json.load(f)
     except (OSError, ValueError):
+        doc = None
+    if not isinstance(doc, dict):
         s = HostSummary(date, False, [CheckResult(c, error="stopped") for c in texts.CHECKS if c != "deep"], [], {}, [], {}, [], False, [], "no")
         write_report(s, out_dir)
         text, doc = render(s), to_json(s)
     head, _, rest = text.partition("\n")
     _write(md, "%s\n\n%s\n%s" % (head, line, rest))
-    doc["stopped"] = True
+    doc.update(stopped=True, stopped_why=why)
     _write(js, json.dumps(doc, ensure_ascii=False, indent=1))
 
 

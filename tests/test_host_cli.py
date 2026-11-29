@@ -152,7 +152,55 @@ class HostCommandTest(CliCase):
         self.assertIn("something found", md)
         self.assertIn("stopped at its deadline", md)
         with open(os.path.join(self.state, "reports", "host-%s.json" % day)) as f:
-            self.assertEqual(json.load(f), {"entries": [1], "deep": "running", "stopped": True})
+            self.assertEqual(json.load(f), {"entries": [1], "deep": "running", "stopped": True, "stopped_why": "deadline"})
+
+    def test_ended_by_itself_before_finishing(self):
+        day = cli.datetime.now(cli.timezone.utc).strftime("%Y-%m-%d")
+        for cmd in ("run", "host"):
+            for code in (-9, -11, 1, 2, 5, 127):
+                for n in self.files():
+                    os.unlink(os.path.join(self.state, "reports", n))
+                del self.notes[:]
+                with mock.patch.object(cli.limits, "supervise", lambda argv, seconds, code=code: code):
+                    got, _ = self.main(cmd)
+                self.assertEqual(got, 0 if cmd == "run" else 3, (cmd, code))
+                self.assertEqual(self.files(), ["host-%s.json" % day, "host-%s.md" % day], (cmd, code))
+                with open(os.path.join(self.state, "reports", "host-%s.json" % day)) as f:
+                    doc = json.load(f)
+                self.assertEqual((doc["stopped"], doc["stopped_why"], set(doc["checks"].values())), (True, "ended", {"failed"}))
+                with open(os.path.join(self.state, "reports", "host-%s.md" % day)) as f:
+                    md = f.read()
+                self.assertIn("ended before it had finished", md)
+                self.assertNotIn("deadline", md.split("##")[0])
+                self.assertEqual(len([n for n in self.notes if "ended before" in n]), 1, self.notes)
+
+    def test_ended_after_an_earlier_report(self):
+        day = cli.datetime.now(cli.timezone.utc).strftime("%Y-%m-%d")
+        for doc in ('{"entries": [1]}', "[]", "{", "\x00"):
+            for ext, text in (("md", "# vulnwatch host\n\nsomething found\n"), ("json", doc)):
+                self.h.put("home/Library/Application Support/vulnwatch/reports/host-%s.%s" % (day, ext), text)
+            with mock.patch.object(cli.limits, "supervise", lambda argv, seconds: -9):
+                self.main("host")
+            with open(os.path.join(self.state, "reports", "host-%s.json" % day)) as f:
+                self.assertTrue(json.load(f)["stopped"])
+
+    def test_nothing_is_marked_when_it_went_well_or_another_one_is_at_work(self):
+        for code in (0, 4):
+            with mock.patch.object(cli.limits, "supervise", lambda argv, seconds, code=code: code):
+                self.assertEqual(self.main("host")[0], code)
+        self.assertEqual((self.files(), self.notes), ([], []))
+
+    def test_a_failure_inside_is_marked_too(self):
+        with mock.patch.object(cli, "run_host", side_effect=RuntimeError("x")):
+            self.assertEqual(self.main("host")[0], 3)
+        with open(os.path.join(self.state, "reports", [n for n in self.files() if n.endswith("json")][0])) as f:
+            self.assertEqual(json.load(f)["stopped_why"], "ended")
+        self.assertEqual(len(self.notes), 1)
+
+    def test_what_cannot_be_written_is_still_said(self):
+        with mock.patch.object(cli, "mark_stopped", side_effect=OSError), mock.patch.object(cli.limits, "supervise", lambda argv, seconds: -9):
+            self.assertEqual(self.main("host")[0], 3)
+        self.assertEqual(len(self.notes), 1)
 
     def test_deadline_grows_only_when_there_is_more_to_do(self):
         self.main("host")
@@ -246,6 +294,13 @@ class RunTest(CliCase):
             self.assertEqual(self.main("run")[0], 0)
         self.assertTrue(any("check of this Mac" in n for n in self.notes))
 
+    def test_a_notification_that_breaks_does_not_stop_the_daily_run(self):
+        def broken(text):
+            raise OSError("x")
+        for code in (-9, None):
+            with mock.patch.object(cli.limits, "supervise", lambda argv, seconds, code=code: code), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["run"], config_path=self.cfg_path, notifier=broken), 0)
+
     def test_stuck_for_hours_is_said(self):
         lock = os.path.join(self.state, "host.lock")
         with RunLock(lock):
@@ -285,6 +340,15 @@ class RunTest(CliCase):
         with self.assertRaises(RuntimeError):
             self.main("run")
         self.assertIn("host-2026-11-03.md", self.files())
+
+    def test_an_interrupted_daily_run_starts_nothing(self):
+        for stop in (KeyboardInterrupt, SystemExit):
+            def boom(ctx, stop=stop):
+                raise stop()
+            self.daily = boom
+            with self.assertRaises(stop):
+                self.main("run")
+        self.assertEqual((self.spawned, self.files()), ([], []))
 
     def test_host_check_that_crashes_does_not_stop_the_daily_run(self):
         with mock.patch.object(cli, "run_host", side_effect=RuntimeError("x")):
