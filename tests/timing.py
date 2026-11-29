@@ -23,16 +23,16 @@ def assert_linear(case, fn, make, big, what=""):
     small, large = make(big // _STEP), make(big)
     few = much = float("inf")
     try:
-        for _ in range(_ROUNDS):
-            with limits.limit(SOON):  # against what never ends; the comparison is what judges
+        with limits.limit(SOON):  # against what never ends: the comparison is what judges
+            for _ in range(_ROUNDS):
                 much = min(much, _cost(fn, large))
                 if much <= _LITTLE:
                     return
                 few = min([few] + [_cost(fn, small) for _ in range(3)])
-            if much <= _MOST * few:
-                return
+                if much <= _MOST * few:
+                    return
     except limits.Timeout:
-        case.fail("%s: still running after %d seconds" % (what, SOON))
+        pass
     case.fail("%s: %.3f s, then %.3f s for %d times as much" % (what, few, much, _STEP))
 
 

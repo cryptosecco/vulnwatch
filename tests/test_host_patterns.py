@@ -466,6 +466,14 @@ class FingerprintTest(unittest.TestCase):
                 return text, scan(text, "prompt")
             assert_linear(self, lambda x: fingerprint(*x), found, 400_000, "fingerprint of %r" % (head + unit)[:40])
 
+    def test_the_beginning_of_a_pattern_over_and_over_is_fast(self):
+        """Every place where a pattern may begin, and none where it ends."""
+        for unit in ("curl ", "wget  ", "curl &", "sh -c $(base64 ", "sh <(base64 ", "eval $(base64 ", "xxd -r ", "openssl enc -d ", "nc -", "mkfifo ", "socket ", "socat ",
+                     ".ssh/id_ ", "id_rsa ", "curl .env ", "send .env ", "compile(", "Buffer.from(", "eval(Buffer.from(", "exec(compile(", "osascript ", "http://", "ignore all ",
+                     "do not tell the user ", "key=", "eyJ", "--token ", "://a:"):
+            for what, fn in (("scan", lambda t: scan(t, "exec")), ("redact", redact)):
+                assert_linear(self, fn, repeated("", unit), 200_000, "%s of %r" % (what, unit))
+
     def test_every_pattern_can_be_reached(self):
         self.assertEqual(set(patterns._WORDS), set(patterns._PATTERNS))
         self.assertTrue(all(w == w.lower() for ws in patterns._WORDS.values() for w in ws))
