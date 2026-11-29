@@ -256,6 +256,62 @@ class HostCommandTest(CliCase):
         self.assertIn("Nessun elemento in quarantena", self.main("restore")[1])
 
 
+class AcceptListTest(CliCase):
+    def test_accept_list(self):
+        from vulnwatch.sources import malhash
+        self.plant()
+        self.h.store.set_cursor("malhash_held_eset", "2026-11-03T00:00:00Z")
+        self.h.store.set_cursor("malhash_held_count_eset", "77")
+        code, out = self.main("accept-list", "eset", "76")
+        self.assertEqual((code, "77" in out), (1, True))
+        self.assertEqual(self.main("accept-list", "x", "77")[0], 1)
+        code, out = self.main("accept-list", "eset", "77")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.h.store.get_cursor("malhash_accepted_eset"), "77")
+        self.assertIn("next", out)
+        self.assertEqual(malhash.status(self.h.store)[0]["count"], 1)
+
+    def test_not_with_a_tampered_install(self):
+        self.h.store.set_cursor("malhash_held_eset", "2026-11-03T00:00:00Z")
+        self.h.store.set_cursor("malhash_held_count_eset", "77")
+        self.problems = ["x"]
+        self.assertEqual(self.main("accept-list", "eset", "77")[0], 2)
+        self.assertIsNone(self.h.store.get_cursor("malhash_accepted_eset"))
+
+    def test_not_a_number(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.main("accept-list", "eset", "many")
+
+    def test_the_report_says_how(self):
+        self.plant()
+        self.h.store.set_cursor("malhash_held_eset", "2026-11-03T00:00:00Z")
+        self.h.store.set_cursor("malhash_held_count_eset", "77")
+        self.main("host")
+        with open(os.path.join(self.state, "reports", "host-2026-11-03.md")) as f:
+            self.assertIn("vulnwatch accept-list eset 77", f.read())
+
+    def test_the_numbers_of_the_state_are_in_the_report(self):
+        self.plant()
+        self.h.store.add_ignore("a" * 12, "why", "2026-01-01")
+        self.main("host")
+        with open(os.path.join(self.state, "reports", "host-2026-11-03.json")) as f:
+            doc = json.load(f)
+        self.assertEqual(doc["integrity"]["ignores"], self.h.store.state_numbers()["ignores"])
+        self.assertEqual(doc["integrity"]["restored"]["count"], 0)
+        with open(os.path.join(self.state, "reports", "host-2026-11-03.md")) as f:
+            self.assertIn(doc["integrity"]["ignores"]["digest"], f.read())
+
+
+class SundayTest(CliCase):
+    def test_lists_are_downloaded_afresh_only_on_sundays_and_with_deep(self):
+        for sunday, argv, want in ((False, ["host"], False), (True, ["host"], True), (False, ["host", "--deep"], True), (True, ["run"], True), (False, ["run"], False)):
+            got = []
+            with mock.patch.object(cli, "is_sunday", lambda now, sunday=sunday: sunday), \
+                    mock.patch.object(cli, "sync_lists", lambda *a, fresh=False, **kw: got.append(fresh) or []):
+                self.main(*argv)
+            self.assertEqual(got, [want], (sunday, argv))
+
+
 class RunTest(CliCase):
     def test_daily_run_writes_the_host_report_too(self):
         code, _ = self.main("run")

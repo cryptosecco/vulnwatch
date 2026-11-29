@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 
 from tests.host_helpers import FakeHost
@@ -82,6 +84,40 @@ class DiffTest(unittest.TestCase):
     def test_damaged_base_is_ignored_entry_by_entry(self):
         base = self.base(e("a")) + [5, {}, {"kind": 1}, None]
         self.assertEqual(self.statuses(diff([res(e("a"))], "d", base)), {"a": "same"})
+
+
+class StateNumbersTest(unittest.TestCase):
+    """What can silence an entry or let a file move is counted too, and has a number to keep outside this Mac."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.s = Store(os.path.join(self._tmp.name, "s.db"))
+
+    def tearDown(self):
+        self.s.close()
+        self._tmp.cleanup()
+
+    def test_ignored_and_restored(self):
+        seen = [self.s.state_numbers()]
+        self.assertEqual({k: v["count"] for k, v in seen[0].items()}, {"ignores": 0, "restored": 0})
+        self.assertEqual(self.s.state_numbers(), seen[0])
+        for change in (lambda: self.s.add_ignore("a" * 12, "why", "2026-01-01"), lambda: self.s.add_ignore("b" * 12, "why", "2026-01-01"),
+                       lambda: self.s.add_ignore("b" * 12, "other", "2026-01-01"), lambda: self.s.add_restored("/p", "x", "2026-01-01"),
+                       lambda: self.s.add_restored("/p", "y", "2026-01-01")):
+            change()
+            self.assertNotIn(self.s.state_numbers(), seen)
+            seen.append(self.s.state_numbers())
+        self.assertEqual({k: v["count"] for k, v in seen[-1].items()}, {"ignores": 2, "restored": 2})
+        self.assertEqual({len(v["digest"]) for v in seen[-1].values()}, {16})
+
+    def test_order_does_not_matter(self):
+        self.s.add_ignore("a", "1", "d")
+        self.s.add_ignore("b", "2", "d")
+        one = self.s.state_numbers()
+        self.s._db.execute("DELETE FROM ignores")
+        self.s.add_ignore("b", "2", "d")
+        self.s.add_ignore("a", "1", "d")
+        self.assertEqual(self.s.state_numbers(), one)
 
 
 class StoreBaseTest(unittest.TestCase):

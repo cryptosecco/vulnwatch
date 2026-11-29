@@ -201,15 +201,24 @@ class Store:
                          (source, path, blob, fetched_at))
 
     def replace_hashes(self, source: str, files: Dict[str, Tuple[str, List[Tuple[str, str]]]], fetched_at: str,
-                       cursors: Dict[str, str]) -> None:
-        """A whole list at once, or nothing: {path: (blob, entries)}. The day each hash was first seen is kept."""
+                       cursors: Dict[str, str], digest_cursor: str, keep_seen: bool = True) -> None:
+        """A whole list at once, or nothing: {path: (blob, entries)}. The day each hash was first seen is kept, unless what
+        is stored cannot be trusted: then all of it is as new as today."""
         with self._db:
-            seen = self._first_seen(source)
+            seen = self._first_seen(source) if keep_seen else {}
             self._db.execute("DELETE FROM hashes WHERE source = ?", (source,))
             self._db.execute("DELETE FROM hash_files WHERE source = ?", (source,))
             for path, (blob, entries) in files.items():
                 self._put_hash_file(source, path, blob, entries, fetched_at, seen)
-            self._db.executemany("INSERT OR REPLACE INTO cursors (name, value) VALUES (?, ?)", list(cursors.items()))
+            self._db.executemany("INSERT OR REPLACE INTO cursors (name, value) VALUES (?, ?)",
+                                 list(cursors.items()) + [(digest_cursor, self.hash_digest(source))])
+
+    def hash_digest(self, source: str) -> str:
+        """One number for a whole list: the same hashes, in the same files, seen first on the same days, and nothing else."""
+        h = hashlib.sha256()
+        for row in self._db.execute("SELECT sha256, path, first_seen FROM hashes WHERE source = ? ORDER BY sha256, path", (source,)):
+            h.update(("%s\0%s\0%s\n" % row).encode("utf-8", "surrogatepass"))
+        return h.hexdigest()
 
     def hash_entries(self, source: str) -> Dict[str, List[Tuple[str, str]]]:
         out: Dict[str, List[Tuple[str, str]]] = {}
@@ -264,6 +273,15 @@ class Store:
     def is_restored(self, path: str, identity: str) -> bool:
         return self._db.execute("SELECT 1 FROM host_restored WHERE path = ? AND identity = ?",
                                 (json.dumps(path), identity)).fetchone() is not None
+
+    def state_numbers(self) -> Dict[str, dict]:
+        """How many, and a digest, of what the owner ignores and of what they put back: to be kept outside this Mac."""
+        out = {}
+        for name, query in (("ignores", "SELECT finding_id, reason, created_at FROM ignores"),
+                            ("restored", "SELECT path, identity, restored_at FROM host_restored")):
+            rows = sorted(json.dumps(row) for row in self._db.execute(query))
+            out[name] = {"count": len(rows), "digest": hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()[:16]}
+        return out
 
 
 class AlreadyRunning(Exception):

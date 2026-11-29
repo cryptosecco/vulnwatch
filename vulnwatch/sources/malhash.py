@@ -153,6 +153,8 @@ def _sync_one(s: Source, fetcher: Fetcher, store: Store, now: datetime, stats: S
     if known and now_["commit"] == commit:
         store.set_cursor("malhash_ok_" + s.name, iso(now))
         store.set_cursor("malhash_held_" + s.name, "")
+        store.set_cursor("malhash_held_count_" + s.name, "")
+        store.set_cursor("malhash_accepted_" + s.name, "")
         return
     tree = as_dict(fetcher.get_json("%s%s/git/trees/%s?recursive=1" % (API, s.repo, commit), max_bytes=_TREE_MAX), "tree")
     stats.fetched += 1
@@ -161,22 +163,33 @@ def _sync_one(s: Source, fetcher: Fetcher, store: Store, now: datetime, stats: S
     if files is None:
         return
     count = len({h for _, entries in files.values() for h, _ in entries})
-    before = now_["expected"] or now_["count"]
-    if count < s.min_hashes or count < before * _KEEP:
+    before, least = now_["expected"] or now_["count"], s.min_hashes
+    accepted = _number(store, "malhash_accepted_" + s.name)
+    if accepted:  # the owner has looked at a drop to this number, and said yes
+        before, least = min(before, accepted), min(least, int(accepted * _KEEP))
+    if count < max(least, 1) or count < before * _KEEP:
         # Emptied, cut down or replaced upstream: the copy in use stays, and the report says so.
         store.set_cursor("malhash_held_" + s.name, iso(now))
+        store.set_cursor("malhash_held_count_" + s.name, str(count))
         raise ValueError(t("the new version has %d hashes instead of %d: not used, the previous copy stays",
                            "la nuova versione ha %d hash invece di %d: non la uso, resta la copia precedente") % (count, before))
     store.replace_hashes(s.name, files, iso(now), {
-        "malhash_commit_" + s.name: commit, "malhash_ok_" + s.name: iso(now), "malhash_held_" + s.name: "",
-        "malhash_count_" + s.name: str(count), "malhash_digest_" + s.name: digest_of(files)})
+        "malhash_commit_" + s.name: commit, "malhash_ok_" + s.name: iso(now), "malhash_held_" + s.name: "", "malhash_held_count_" + s.name: "",
+        "malhash_accepted_" + s.name: "", "malhash_count_" + s.name: str(count)}, "malhash_digest_" + s.name, keep_seen=not now_["tampered"])
     stats.stored += count
 
 
-def digest_of(files: Dict[str, Tuple[str, Entries]]) -> str:
-    """One number for a whole list: the same hashes in the same files, and nothing else."""
-    rows = sorted("%s %s" % (h, path) for path, (_, entries) in files.items() for h in dict(entries))
-    return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
+def _number(store: Store, cursor: str) -> int:
+    value = store.get_cursor(cursor)
+    return int(value) if value and value.isdigit() else 0
+
+
+def accept(store: Store, name: str, count: int) -> bool:
+    """The owner accepts that a list has become this short: only the number of a version that was refused, and only once."""
+    if count <= 0 or not store.get_cursor("malhash_held_" + name) or _number(store, "malhash_held_count_" + name) != count:
+        return False
+    store.set_cursor("malhash_accepted_" + name, str(count))
+    return True
 
 
 def sync(fetcher: Fetcher, store: Store, now: datetime, fresh: bool = False) -> SyncStats:
@@ -195,16 +208,15 @@ def sync(fetcher: Fetcher, store: Store, now: datetime, fresh: bool = False) -> 
 
 
 def _one_status(store: Store, s: Source) -> dict:
-    files = {p: ("", e) for p, e in store.hash_entries(s.name).items()}
-    count, digest = store.hash_count(s.name), digest_of(files)
-    expected, recorded = store.get_cursor("malhash_count_" + s.name), store.get_cursor("malhash_digest_" + s.name)
+    count, digest = store.hash_count(s.name), store.hash_digest(s.name)
+    recorded, held = store.get_cursor("malhash_digest_" + s.name), bool(store.get_cursor("malhash_held_" + s.name))
     return {"name": s.name, "url": "https://github.com/" + s.repo, "licence": s.licence, "certain": s.certain, "count": count,
             "digest": digest[:16] if count else "", "commit": store.get_cursor("malhash_commit_" + s.name) or "",
-            "updated": store.get_cursor("malhash_ok_" + s.name) or "", "held": bool(store.get_cursor("malhash_held_" + s.name)),
-            "expected": int(expected) if expected and expected.isdigit() else 0,
+            "updated": store.get_cursor("malhash_ok_" + s.name) or "", "held": held, "held_count": _number(store, "malhash_held_count_" + s.name) if held else 0,
+            "expected": _number(store, "malhash_count_" + s.name),
             # Changed here without a new version upstream, or emptied.
             "tampered": recorded is not None and recorded != digest,
-            "empty": count == 0 and bool(files or store.hash_files(s.name))}
+            "empty": count == 0 and bool(store.hash_files(s.name))}
 
 
 def status(store: Store) -> List[dict]:

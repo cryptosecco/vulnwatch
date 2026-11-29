@@ -231,6 +231,15 @@ def _integrity(s: HostSummary) -> List[str]:
             x["name"], x["count"], x["digest"] or "-", x["commit"][:12] or "-",
             " ⚠️ " + t("changed without a new version", "cambiata senza una nuova versione") if x["tampered"] else
             " ⚠️ " + t("new version refused", "nuova versione rifiutata") if x["held"] else "") for x in s.lists))
+    if s.numbers:
+        n = s.numbers
+        out.append(t("Ignored by you: %d (`%s`). Put back by you: %d (`%s`).", "Ignorate da te: %d (`%s`). Rimesse da te: %d (`%s`).") % (
+            n["ignores"]["count"], n["ignores"]["digest"], n["restored"]["count"], n["restored"]["digest"]))
+    for x in s.lists:
+        if x["held"] and x.get("held_count"):
+            out.append(t("The list %s would go from %d to %d hashes. If you have checked that it is right: `vulnwatch accept-list %s %d`.",
+                         "La lista %s passerebbe da %d a %d hash. Se hai controllato che è giusto: `vulnwatch accept-list %s %d`.") % (
+                x["name"], x["expected"] or x["count"], x["held_count"], x["name"], x["held_count"]))
     return out
 
 
@@ -300,7 +309,7 @@ def to_json(s: HostSummary) -> dict:
         "untrusted_fields": ["entries[].name", "entries[].path", "entries[].detail", "gone[].name", "gone[].path", "gone[].detail",
                              "not_examined[].path", "actions[].path", "actions[].where", "actions[].package", "actions[].version",
                              "quarantine[].path", "quarantine[].where", "lists[].errors", "errors[]"],
-        "integrity": {"base_used": s.base_used, "base_saved": s.base_saved,
+        "integrity": {"base_used": s.base_used, "base_saved": s.base_saved, **s.numbers,
                       "lists": {x["name"]: {"count": x["count"], "digest": x["digest"], "commit": x["commit"], "expected": x["expected"],
                                             "tampered": x["tampered"], "held": x["held"]} for x in s.lists}},
         "entries": [_entry_json(s, e, s.status[e.id]) for e in sorted(s.entries, key=_rank)],

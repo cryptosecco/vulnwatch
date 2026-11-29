@@ -197,7 +197,7 @@ class IntegrityTest(ReportCase):
     def test_list_edited_in_between_is_an_alarm(self):
         from vulnwatch.sources import malhash
         files = {"c/samples.sha256": ("a" * 40, [("%064x" % i, "") for i in range(5)])}
-        self.h.store.replace_hashes("eset", files, OLD, {"malhash_count_eset": "5", "malhash_digest_eset": malhash.digest_of(files)})
+        self.h.store.replace_hashes("eset", files, OLD, {"malhash_count_eset": "5"}, "malhash_digest_eset")
         self.assertNotIn("list_changed", {e.kind for e in self.go().entries})
         self.h.store._db.execute("DELETE FROM hashes WHERE sha256 = ?", ("%064x" % 3,))
         self.h.store._db.commit()

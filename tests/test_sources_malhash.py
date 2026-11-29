@@ -248,8 +248,7 @@ class MalhashTest(unittest.TestCase):
         # Somebody removed a hash and corrected the record that would have shown it.
         self.store._db.execute("DELETE FROM hashes WHERE sha256 = ?", (sha(0),))
         self.store._db.commit()
-        entries = {p: ("", e) for p, e in self.store.hash_entries("eset").items()}
-        self.store.set_cursor("malhash_digest_eset", malhash.digest_of(entries))
+        self.store.set_cursor("malhash_digest_eset", self.store.hash_digest("eset"))
         self.store.set_cursor("malhash_count_eset", "59")
         self.sync()
         self.assertNotIn(sha(0), self.store.known_hashes())
@@ -264,6 +263,124 @@ class MalhashTest(unittest.TestCase):
         self.store._db.commit()
         self.sync()
         self.assertIn(sha(0), self.store.known_hashes())
+
+    # a drop the owner accepts
+    def drop(self, n=20):
+        self.sync()
+        self.w.files["eset"] = {"camp_a/samples.sha256": lines(0, n)}
+        self.w.commit["eset"] = "c" * 40
+        return self.sync()
+
+    def eset(self):
+        return next(x for x in malhash.status(self.store) if x["name"] == "eset")
+
+    def test_a_refused_drop_tells_its_number(self):
+        self.drop()
+        self.assertEqual((self.eset()["held"], self.eset()["held_count"], self.eset()["count"]), (True, 20, 60))
+
+    def test_a_drop_is_accepted_by_its_number_and_only_then(self):
+        self.drop()
+        for name, n in (("eset", 19), ("eset", 60), ("eset", 0), ("eset", -20), ("signature-base", 20), ("nolist", 20), ("", 20)):
+            self.assertFalse(malhash.accept(self.store, name, n), (name, n))
+        self.sync()
+        self.assertEqual(self.eset()["count"], 60)
+        self.assertTrue(malhash.accept(self.store, "eset", 20))
+        self.assertEqual(self.eset()["count"], 60)  # nothing changes until the next download
+        st = self.sync()
+        self.assertEqual((st.errors, self.eset()["count"], self.eset()["held"], self.eset()["held_count"]), ([], 20, False, 0))
+
+    def test_what_was_accepted_is_a_number_not_a_blank_cheque(self):
+        self.drop()
+        malhash.accept(self.store, "eset", 20)
+        self.w.files["eset"] = {"camp_a/samples.sha256": lines(0, 15)}
+        self.w.commit["eset"] = "d" * 40
+        self.assertTrue(self.sync().errors)
+        self.assertEqual((self.eset()["count"], self.eset()["held_count"]), (60, 15))
+        # A version a little smaller than the accepted one is the same list one commit later.
+        malhash.accept(self.store, "eset", 15)
+        self.w.files["eset"] = {"camp_a/samples.sha256": lines(0, 14)}
+        self.w.commit["eset"] = "e" * 40
+        self.assertEqual((self.sync().errors, self.eset()["count"]), ([], 14))
+
+    def test_it_holds_once(self):
+        self.drop()
+        malhash.accept(self.store, "eset", 20)
+        self.sync()
+        self.w.files["eset"] = {"camp_a/samples.sha256": lines(0, 10)}
+        self.w.commit["eset"] = "d" * 40
+        self.assertTrue(self.sync().errors)
+        self.assertEqual(self.eset()["count"], 20)
+
+    def test_a_list_below_the_minimum_can_be_accepted_too(self):
+        malhash.SOURCES = tuple(s._replace(min_hashes=50 if s.name == "eset" else 1) for s in malhash.SOURCES)
+        self.drop()
+        self.assertEqual(self.eset()["held_count"], 20)
+        malhash.accept(self.store, "eset", 20)
+        self.assertEqual((self.sync().errors, self.eset()["count"]), ([], 20))
+
+    def test_an_acceptance_does_not_outlive_the_refusal(self):
+        before = dict(self.w.files["eset"])
+        self.drop()
+        malhash.accept(self.store, "eset", 20)
+        self.w.files["eset"], self.w.commit["eset"] = before, COMMIT  # put right upstream
+        self.assertEqual(self.sync().errors, [])
+        self.w.files["eset"], self.w.commit["eset"] = {"camp_a/samples.sha256": lines(0, 20)}, "d" * 40
+        self.assertTrue(self.sync().errors)
+        self.assertEqual(self.eset()["count"], 60)
+
+    def test_accepting_without_a_refusal_does_nothing(self):
+        self.sync()
+        self.assertFalse(malhash.accept(self.store, "eset", 60))
+        self.w.files["eset"] = {"camp_a/samples.sha256": lines(0, 20)}
+        self.w.commit["eset"] = "c" * 40
+        self.assertTrue(self.sync().errors)
+
+    # what the numbers cover
+    def test_the_day_a_hash_was_first_seen_is_covered_by_the_digest(self):
+        """The second review: an older day skips the pause of 48 hours, and no number changed."""
+        self.sync()
+        before = self.eset()["digest"]
+        self.store._db.execute("UPDATE hashes SET first_seen = '2020-01-01T00:00:00Z' WHERE sha256 = ?", (sha(3),))
+        self.store._db.commit()
+        self.assertNotEqual(self.eset()["digest"], before)
+        self.assertTrue(self.eset()["tampered"])
+
+    def test_a_tampered_list_starts_its_pause_again(self):
+        self.sync()
+        self.store._db.execute("UPDATE hashes SET first_seen = '2020-01-01T00:00:00Z'")
+        self.store._db.commit()
+        later = NOW + timedelta(days=5)
+        malhash.sync(Fetcher(FakeTransport(self.w.routes()), HOSTS, sleep=lambda s: None), self.store, later)
+        self.assertEqual({seen for rows in self.store.known_hashes().values() for src, _, _, seen in rows if src == "eset"}, {malhash.iso(later)})
+        self.assertFalse(self.eset()["tampered"])
+
+    def test_the_digest_does_not_change_by_itself(self):
+        self.sync()
+        before = self.eset()["digest"]
+        for days, fresh in ((1, False), (2, True), (3, False)):
+            malhash.sync(Fetcher(FakeTransport(self.w.routes()), HOSTS, sleep=lambda s: None), self.store, NOW + timedelta(days=days), fresh)
+            self.assertEqual((self.eset()["digest"], self.eset()["tampered"]), (before, False))
+
+    def test_interrupted_while_it_is_written(self):
+        self.sync()
+        before = (self.eset(), self.store.known_hashes())
+        self.w.files["eset"]["camp_a/samples.sha256"] = lines(0, 31)
+        self.w.commit["eset"] = "c" * 40
+        real, calls = self.store._put_hash_file, []
+
+        def put(*a):
+            calls.append(1)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            real(*a)
+        self.store._put_hash_file = put
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.sync()
+        finally:
+            self.store._put_hash_file = real
+        self.store.set_cursor("other", "x")  # whatever is written next must not complete half of it
+        self.assertEqual((self.eset(), self.store.known_hashes()), before)
 
     def test_network_down_keeps_the_old_lists(self):
         self.sync()

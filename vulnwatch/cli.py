@@ -28,7 +28,7 @@ from .runner import RunContext, apply_context, make_audit, malicious_index, rein
 from .sanitize import clean_text
 from .selfcheck import verify
 from .status import status_lines
-from .sources import iso
+from .sources import iso, malhash
 from .store import AlreadyRunning, RunLock, Store
 
 INSTALL_ROOT = "/usr/local/libexec/vulnwatch"
@@ -67,13 +67,17 @@ def _parser() -> argparse.ArgumentParser:
     i = sub.add_parser("ignore", help=t("ignore an entry, with a reason", "ignora una voce, con un motivo"))
     i.add_argument("id")
     i.add_argument("--reason", required=True)
+    al = sub.add_parser("accept-list", help=t("accept that a malware list has become shorter, by the number in the report",
+                                              "accetta che una lista di malware si sia accorciata, con il numero scritto nel report"))
+    al.add_argument("name")
+    al.add_argument("count", type=int)
     rp = sub.add_parser("report", help=t("print the path of the latest report", "mostra il percorso dell'ultimo report"))
     sub.add_parser("selfcheck", help=t("verify the installed copy", "verifica l'installazione"))
     st = sub.add_parser("status", help=t("show installation, schedule and the latest run",
                                          "mostra installazione, pianificazione e ultimo run"))
     sub.add_parser("setup", help=t("detect this Mac and write config/config.json (use ./setup.sh)",
                                    "rileva questo Mac e scrive config/config.json (usa ./setup.sh)"))
-    for sp in (r, h, rs, a, i, rp, st):
+    for sp in (r, h, rs, a, i, al, rp, st):
         sp.add_argument("--dev", action="store_true", help=t("use the development copy; no automatic applies",
                                                               "usa la copia di sviluppo; niente applicazioni automatiche"))
     return p
@@ -213,6 +217,18 @@ def _restore(cfg: Config, eid: Optional[str]) -> int:
         store.close()
 
 
+def _accept_list(store: Store, name: str, count: int) -> int:
+    if malhash.accept(store, name, count):
+        print(t("Accepted: the next check will use the shorter list, if it still has about %d hashes.",
+                "Accettato: il prossimo controllo userà la lista più corta, se ha ancora circa %d hash.") % count)
+        return 0
+    held = [(x["name"], x["held_count"]) for x in malhash.status(store) if x["held_count"]]
+    print(t("Nothing accepted: no refused version with that name and number.", "Niente accettato: nessuna versione rifiutata con quel nome e quel numero."))
+    for n, c in held:
+        print(t("- %s: refused at %d hashes", "- %s: rifiutata a %d hash") % (n, c))
+    return 1
+
+
 def _write_request_log(cfg: Config, now: datetime, fetcher: Optional[Fetcher]) -> None:
     """Every HTTP request vulnwatch makes, in run and in apply, goes to requests-<UTC date>.log."""
     if fetcher is None:
@@ -350,6 +366,12 @@ def main(argv: List[str], config_path: Optional[str] = None, notifier=None) -> i
         print(t("Suspected tampering: nothing applied.", "Manomissione sospetta: non applico nulla.") if args.cmd == "apply" else
               t("Suspected tampering: stopped.", "Manomissione sospetta: mi fermo."))
         return 2
+    if args.cmd == "accept-list":
+        store = Store(os.path.join(cfg.state_dir, "state.db"))
+        try:
+            return _accept_list(store, args.name, args.count)
+        finally:
+            store.close()
     if args.cmd == "host" and not args.worker:
         return _host(cfg, dev, args.deep, notify)
     # The check of this Mac has a lock of its own: whatever happens to it, the daily run starts.
