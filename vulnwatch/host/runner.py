@@ -13,7 +13,7 @@ from ..store import Store
 from . import agents, autostart, baseline, deep as deep_mod, defenses, limits, malware, processes, quarantine, shell, spyware
 from .context import HostContext
 from .model import CheckResult, HostSummary, Target
-from .report import notification_text, write_report
+from .report import notification_text, prune, write_report
 
 _CHECKS = (autostart, defenses, processes, spyware, agents, shell)
 SUNDAY = 6
@@ -87,6 +87,7 @@ def run_host(ctx: HostContext, report_dir: str, deep: bool, dev: bool = False, n
         # The report first: news that nobody could read must still be news tomorrow.
         write_report(s, report_dir)
         ctx.store.save_host_base(date, doc)
+        prune(report_dir, ctx.now)
         return s
 
     if on:

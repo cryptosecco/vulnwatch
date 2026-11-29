@@ -93,6 +93,7 @@ REASONS: Dict[str, Tuple[str, str]] = {
     "mcp_unpinned": ("package without a fixed version", "pacchetto senza versione fissa"),
     "mcp_plain_http": ("not encrypted (http)", "non cifrato (http)"),
     "git_hooks_path": ("git runs hooks from another folder", "git esegue hook da un'altra cartella"),
+    "too_many_commands": ("more commands in one file than are examined", "più comandi in un file di quanti se ne esaminino"),
     "git_fsmonitor": ("git runs a command at every status", "git esegue un comando a ogni status"),
     "git_ssh_command": ("git uses a custom ssh command", "git usa un comando ssh su misura"),
     "git_filter": ("git runs a filter command", "git esegue un comando di filtro"),

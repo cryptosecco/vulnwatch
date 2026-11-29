@@ -10,6 +10,7 @@ import re
 import stat as st
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import limits
 from .commands import SCRIPT_EXT, scripts, scripts_of
 from .common import program_reasons, run_steps, worst_of
 from .context import HostContext
@@ -21,6 +22,7 @@ from .runs import Runs, text_hits
 
 CHECK = "agents"
 MAX_FILES = 40_000
+MAX_COMMANDS = 300  # hooks, and servers, followed in one file
 _UNIT_DEPTH = 20
 _BLOB_MAX = 20_000_000
 _JSON_MAX = 2_000_000
@@ -80,11 +82,13 @@ class _Agents:
         self.done: Dict[object, Optional[str]] = {}
         self.secrets: set = set()
         self.left = MAX_FILES
+        self.examined: Dict[Tuple[str, str], int] = {}
+        self.git_configs = 0
         self.runs = Runs(ctx, r, CHECK)
 
     # plumbing
     def unseen(self, kind: str, path: str, reason: str) -> None:
-        if reason != "missing" and (kind, path, reason) not in self.r.unseen:
+        if reason != "missing":
             self.r.unseen.append((kind, path, reason))
 
     def each(self, kind: str, path: str, fn: Callable, *args) -> None:
@@ -93,10 +97,16 @@ class _Agents:
             fn(*args)
         except ReadError as e:
             self.unseen(kind, path, e.reason)
+            if e.reason == "time":
+                self.unfollowed()
         except Exception:  # noqa: BLE001
             self.unseen(kind, path, "error")
             self.r.blind_paths.add(path)
-            self.r.blind_kinds.add("hook_script")
+            self.unfollowed()
+
+    def unfollowed(self) -> None:
+        """What a file runs is elsewhere and was not looked at: neither the scripts nor what was found in them are gone."""
+        self.r.blind_kinds |= {"hook_script", "text_pattern"}
 
     def spend(self) -> bool:
         self.left -= 1
@@ -137,9 +147,13 @@ class _Agents:
             if not self.spend():
                 return None
             text = read_text(real)
+            self.done[real] = None
+            return limits.timed(limits.FILE, self._text, kind, path, real, text, context, record)
         except ReadError as e:
             self.unseen(kind, path, e.reason)
             return None
+
+    def _text(self, kind: str, path: str, real: str, text: str, context: str, record: bool) -> str:
         fp = self.done[real] = fingerprint_text(text)
         if record:
             self.entry(kind, self.ctx.show(real), "info", os.path.basename(path), real, fp)
@@ -283,18 +297,34 @@ class _Agents:
         if isinstance(node, dict):
             m = node.get("matcher") if isinstance(node.get("matcher"), str) else matcher
             if isinstance(node.get("command"), str):
-                self.each("hook", path, self.command, path, raw, event, m, node["command"])
+                if not self.room("hook", path):
+                    return
+                self.each("hook", path, limits.timed, limits.PROGRAM, self.command, path, raw, event, m, node["command"])
             for k, v in node.items():
                 if isinstance(v, (dict, list)):
                     self.hooks(path, raw, event or str(k), m, v)
         elif isinstance(node, list):
             for v in node:
                 self.hooks(path, raw, event, matcher, v)
+                if self.examined.get(("hook", path), 0) > MAX_COMMANDS:
+                    return
+
+    def room(self, kind: str, path: str) -> bool:
+        """So many commands in one file are examined; a file with more is itself worth a look."""
+        n = self.examined[(kind, path)] = self.examined.get((kind, path), 0) + 1
+        if n == MAX_COMMANDS + 1:
+            self.unseen(kind, path, "limit")
+            self.r.blind_paths.add(path)
+            self.unfollowed()
+            self.entry("setting", "%s|too_many_commands" % self.ctx.show(path), "medium", os.path.basename(path), path, "", ("too_many_commands",))
+        return n <= MAX_COMMANDS
 
     def mcp(self, path: str, raw: str, scope: str, servers) -> None:
         for name, s in servers.items() if isinstance(servers, dict) else ():
             if isinstance(s, dict) and isinstance(name, str):
-                self.each("mcp", path, self.server, path, raw, scope, name, s)
+                if not self.room("mcp", path):
+                    return
+                self.each("mcp", path, limits.timed, limits.PROGRAM, self.server, path, raw, scope, name, s)
 
     def server(self, path: str, raw: str, scope: str, name: str, s: dict) -> None:
         cmd = s.get("command")
@@ -358,19 +388,15 @@ class _Agents:
             return
         raw = read_text(real, _CLAUDE_JSON_MAX if mcp_only else _JSON_MAX)
         self.done[("config", real)] = None
-        if real.endswith(".toml"):
-            doc, shape = parse_toml(raw), fingerprint_text(raw)
-        else:
-            try:
-                doc = loads(no_comments(raw))
-            except ValueError:
-                # What it said yesterday is not gone: it cannot be read.
-                self.r.blind_kinds.add("hook_script")
-                self.unseen("config", real, "malformed")
-                return
-            if not isinstance(doc, dict):
-                return
-            shape = digest(json.dumps(_shape(doc), sort_keys=True))
+        try:
+            doc, shape = limits.timed(limits.FILE, _understand, real, raw)
+        except ValueError:
+            # What it said yesterday is not gone: it cannot be read.
+            self.unfollowed()
+            self.unseen("config", real, "malformed")
+            return
+        if not isinstance(doc, dict):
+            return
         for key in ("mcpServers", "mcp_servers", "mcp", "servers"):
             node = doc.get(key)
             if key == "mcp" and isinstance(node, dict) and isinstance(node.get("servers"), dict):
@@ -480,7 +506,7 @@ class _Agents:
                 git = os.path.normpath(os.path.join(git, read_text(common, 10_000).strip()))
         for h in (os.path.join(git, "hooks"), os.path.join(d, ".husky"), os.path.join(d, ".githooks")):
             self.each("git_hook", h, self.git_hooks, h)
-        self.each("git_config", os.path.join(git, "config"), self.git_config, os.path.join(git, "config"), d)
+        self.each("git_config", os.path.join(git, "config"), limits.timed, limits.PROGRAM, self.git_config, os.path.join(git, "config"), d)
         self.submodules(os.path.join(git, "modules"), d, 0)
 
     def submodules(self, folder: str, d: str, depth: int) -> None:
@@ -490,7 +516,7 @@ class _Agents:
             if e.is_dir(follow_symlinks=False):
                 if os.path.lexists(os.path.join(e.path, "HEAD")):
                     self.each("git_hook", e.path, self.git_hooks, os.path.join(e.path, "hooks"))
-                    self.each("git_config", e.path, self.git_config, os.path.join(e.path, "config"), d)
+                    self.each("git_config", e.path, limits.timed, limits.PROGRAM, self.git_config, os.path.join(e.path, "config"), d)
                     self.submodules(os.path.join(e.path, "modules"), d, depth + 1)
                 else:
                     self.submodules(e.path, d, depth + 1)
@@ -504,7 +530,7 @@ class _Agents:
         self.done[("git_hooks", real)] = None
         for e in self.children("git_hook", real):
             if e.is_file(follow_symlinks=False) and not e.name.endswith((".sample", ".md")) and not e.name.startswith("."):
-                self.each("git_hook", e.path, self.git_hook, e.path)
+                self.each("git_hook", e.path, limits.timed, limits.FILE, self.git_hook, e.path)
 
     def git_hook(self, path: str) -> None:
         if is_secret_name(path):
@@ -523,8 +549,11 @@ class _Agents:
         if not exists(path):
             return
         real = resolve(path, self.ctx.guard)
-        if ("git_config", real, base) in self.done or depth > 5 or len([k for k in self.done if isinstance(k, tuple) and k[0] == "git_config"]) > 5000:
+        if ("git_config", real, base) in self.done:
             return
+        self.git_configs += 1
+        if depth > 5 or self.git_configs > 5000:
+            raise ReadError("limit")
         self.done[("git_config", real, base)] = None
         section = ""
         for n, line in enumerate(read_text(real).splitlines(), 1):
@@ -588,7 +617,7 @@ class _Agents:
         elif e.name == ".github":
             self.instructions(os.path.join(e.path, "copilot-instructions.md"))
         elif e.name == ".vscode":
-            self.editor_tasks(os.path.join(e.path, "tasks.json"))
+            limits.timed(limits.FILE, self.editor_tasks, os.path.join(e.path, "tasks.json"))
         elif e.is_file(follow_symlinks=False) and is_secret_name(e.path):
             self.secret(e.path)
         elif e.is_dir(follow_symlinks=False) and not e.name.startswith(".") and e.name not in _SKIP_DIRS and depth < max_depth:
@@ -656,7 +685,8 @@ def _line(raw: str, text: str) -> Tuple[int, ...]:
     return ()
 
 
-_JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*(?:"|\Z)|//[^\n]*|/\*|,(?=[ \t\r\n]{0,200}[}\]])', re.DOTALL)
+# A string always ends, at the end of the file at the latest: nothing is tried twice.
+_JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*(?:"|\\?\Z)|//[^\n]*|/\*|,(?=[ \t\r\n]{0,200}[}\]])', re.DOTALL)
 
 
 def no_comments(raw: str) -> str:
@@ -701,10 +731,18 @@ def _shape(o, key: str = ""):
     return o
 
 
+def _understand(path: str, raw: str) -> Tuple[object, str]:
+    if path.endswith(".toml"):
+        return parse_toml(raw), fingerprint_text(raw)
+    doc = loads(no_comments(raw))
+    return doc, digest(json.dumps(_shape(doc), sort_keys=True))
+
+
 _TOML_KEY = r"(?:\"[^\"]*\"|'[^']*'|[\w-]+)"
 _TOML_SECTION = re.compile(r"^\s*\[\[?\s*(%s(?:\s*\.\s*%s)*)\s*\]\]?\s*(?:#.*)?$" % (_TOML_KEY, _TOML_KEY))
 _TOML_KV = re.compile(r"^\s*(%s(?:\s*\.\s*%s)*)\s*=\s*(.*)$" % (_TOML_KEY, _TOML_KEY))
-_TOML_STR = re.compile(r"\"((?:\\.|[^\"\\])*)\"|'([^']*)'")
+_TOML_STR = re.compile(r"\"((?:\\.|[^\"\\])*)(?:\"|\\?$)|'([^']*)(?:'|$)")
+_TOML_PAIR = re.compile(r"(?<![\w-])(%s)[ \t]{0,50}=[ \t]{0,50}(\"(?:\\.|[^\"\\])*(?:\"|\\?$)|'[^']*(?:'|$))" % _TOML_KEY)
 
 
 def _toml_value(v: str):
@@ -716,7 +754,7 @@ def _toml_value(v: str):
         return _toml_str(m)
     if v.startswith("{"):
         return {k.strip("\"'"): _toml_str(m) for k, m in
-                ((x.group(1), _TOML_STR.match(x.group(2))) for x in re.finditer(r"(%s)\s*=\s*(\"(?:\\.|[^\"\\])*\"|'[^']*')" % _TOML_KEY, v))
+                ((x.group(1), _TOML_STR.match(x.group(2))) for x in _TOML_PAIR.finditer(v))
                 if m}
     return {"true": True, "false": False}.get(v.split("#")[0].strip(), v)
 
@@ -796,7 +834,7 @@ def check(ctx: HostContext, r: Optional[CheckResult] = None) -> CheckResult:
 
     def git() -> None:
         for rel in (".gitconfig", ".config/git/config"):
-            a.each("git_config", ctx.user(rel), a.git_config, ctx.user(rel))
+            a.each("git_config", ctx.user(rel), limits.timed, limits.PROGRAM, a.git_config, ctx.user(rel))
 
     run_steps(r, [("agents", homes), ("agents", configured), ("agents", projects), ("git_config", git), ("secret", a.home_secrets)])
     return r

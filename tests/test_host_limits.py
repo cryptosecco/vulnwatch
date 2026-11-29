@@ -55,21 +55,80 @@ class LimitTest(unittest.TestCase):
                 os.kill(pid, 0)
 
 
+    def test_one_inside_the_other(self):
+        # The inner one cuts its own file and nothing else; the outer one still holds, and is not taken for the inner one.
+        done = []
+        with limits.limit(30):
+            for seconds in (0.2, 30):
+                try:
+                    with limits.limit(seconds) as mine:
+                        time.sleep(0.6)
+                    done.append("ended")
+                except limits.Timeout as e:
+                    self.assertIs(e.owner, mine)
+                    done.append("cut")
+        self.assertEqual(done, ["cut", "ended"])
+        t = time.monotonic()
+        cut = 0
+        with self.assertRaises(limits.Timeout) as caught:
+            with limits.limit(0.5) as outer:
+                while True:
+                    try:
+                        with limits.limit(0.2) as mine:
+                            time.sleep(30)
+                    except limits.Timeout as e:
+                        if e.owner is not mine:
+                            raise
+                        cut += 1
+        self.assertIs(caught.exception.owner, outer)
+        self.assertEqual(cut, 2)
+        self.assertLess(time.monotonic() - t, 3)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+
+    def test_a_shorter_outer_limit_is_not_stretched(self):
+        with self.assertRaises(limits.Timeout) as caught:
+            with limits.limit(0.3) as outer:
+                with limits.limit(60):
+                    time.sleep(30)
+        self.assertIs(caught.exception.owner, outer)
+
+    def test_a_swallowed_alarm_rings_again(self):
+        t = time.monotonic()
+        with self.assertRaises(limits.Timeout):
+            with limits.limit(0.2):
+                try:
+                    time.sleep(30)
+                except BaseException:  # noqa: B036 - what a __del__ does
+                    pass
+                time.sleep(30)
+        self.assertLess(time.monotonic() - t, 5)
+
+
 class SuperviseTest(unittest.TestCase):
     def test_exit_code(self):
         self.assertEqual(limits.supervise(["/bin/sh", "-c", "exit 7"], 10), 7)
 
     def test_killed_at_the_deadline_with_everything_it_started(self):
         with tempfile.TemporaryDirectory() as d:
-            pidfile = os.path.join(d, "pid")
             t = time.monotonic()
-            # It ignores the polite signals, and so does what it started.
+            # It ignores the polite signals, and so does what it started. Only these two processes are looked at.
+            inner = os.path.join(d, "inner.sh")
+            with open(inner, "w") as f:
+                f.write("trap '' TERM INT HUP\necho $$ > '%s/child'\nexec /bin/sleep 60\n" % d)
             self.assertIsNone(limits.supervise(
-                ["/bin/sh", "-c", "trap '' TERM INT HUP; (trap '' TERM INT HUP; echo $$ > '%s'; exec /bin/sleep 60) & wait; wait" % pidfile], 1))
+                ["/bin/sh", "-c", "trap '' TERM INT HUP; echo $$ > '%s/self'; /bin/sh '%s' & wait; wait" % (d, inner)], 1))
             self.assertLess(time.monotonic() - t, 15)
-            time.sleep(0.2)
-            out = subprocess.run(["/bin/ps", "-axo", "pgid=,command="], capture_output=True, text=True).stdout
-            self.assertNotIn("sleep 60", "".join(x for x in out.splitlines() if x.split()[1:] == ["/bin/sleep", "60"]))
+            for name in ("self", "child"):
+                with open(os.path.join(d, name)) as f:
+                    pid = int(f.read())
+                for _ in range(50):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.fail("%s is still there" % name)
 
     def test_program_that_does_not_exist(self):
         self.assertEqual(limits.supervise(["/nonexistent/x"], 5), 127)
@@ -92,13 +151,21 @@ class HostileTextTest(unittest.TestCase):
         self.quick(lambda: redact(rep("eyJaaaaaaaaaa.", 1_000_000)))
 
     def test_comments_in_json(self):
-        for s in ("/* ", '"a', ",    ", "// ", "/*/", "\\\""):
-            self.quick(lambda s=s: agents.no_comments(rep(s, 2_000_000)), 6)
+        for s in ("/* ", '"a', ",    ", "// ", "/*/", "\\\"", "\"\\", "\\", "\\\\\"", "\"", "/", ",", '"\\\n'):
+            for n in (1_999_999, 2_000_000):  # the last character decides whether a string is closed
+                self.quick(lambda s=s, n=n: agents.no_comments(rep(s, n)), 6)
+        self.assertEqual(agents.no_comments('{"a": "\\'), '{"a": "\\')
         self.assertEqual(loads(agents.no_comments('{"a": "//x /* y", /* c */ "b": [1, 2,], // d\n}')), {"a": "//x /* y", "b": [1, 2]})
 
     def test_toml(self):
         self.quick(lambda: parse_toml("a = " + rep("[\n", 1_000_000)))
         self.quick(lambda: parse_toml("a = [\n" + rep("[x\n", 1_000_000)))
+        for head in ("a = ", "a = [", "a = {", "[", "", "a = {b = ", "a."):
+            for s in ("\"\\", "\\\"", "a", "a ", "a.", "a = ", "'", "\"", " ", "a=\"", "[", "a=\"\\", '"a"', "{"):
+                for n in (499_999, 500_000):
+                    self.quick(lambda head=head, s=s, n=n: parse_toml(head + rep(s, n)), 4)
+        self.assertEqual(parse_toml('a = ["x", "y\\"z"]\nb = {c = "d", e = \'f\'}\n[s."t.u"]\nv = "w" # x\n'),
+                         {"a": ["x", 'y"z'], "b": {"c": "d", "e": "f"}, "s": {"t.u": {"v": "w"}}})
 
     def test_giant_numbers_in_json(self):
         self.quick(lambda: loads('{"a": %s, "b": 12}' % ("9" * 2_000_000)))

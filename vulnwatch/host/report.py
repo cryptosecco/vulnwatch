@@ -1,7 +1,9 @@
 """host-<date>.md and .json: differences first, what could not be examined always said, no content of any file."""
 import json
 import os
-from datetime import datetime
+import re
+import stat as st
+from datetime import datetime, timedelta
 from typing import Dict, List, Sequence, Tuple
 
 from ..i18n import t
@@ -302,6 +304,28 @@ def write_report(s: HostSummary, out_dir: str) -> Tuple[str, str]:
     _write(md, render(s))
     _write(js, json.dumps(to_json(s), ensure_ascii=False, indent=1))
     return md, js
+
+
+KEEP_DAYS = 90
+KEEP_LAST = 10  # days: a wrong clock must not empty the folder
+_OLD = re.compile(r"^host-(\d{4}-\d{2}-\d{2})\.(?:md|json)$")
+
+
+def prune(out_dir: str, now: datetime) -> None:
+    """Remove this check's own old reports, and nothing else: the vulnerability reports are not ours."""
+    try:
+        found = [(m.group(1), n) for n in os.listdir(out_dir) for m in [_OLD.match(n)] if m]
+    except OSError:
+        return
+    oldest = (now - timedelta(days=KEEP_DAYS)).strftime("%Y-%m-%d")
+    latest = sorted({d for d, _ in found})[-KEEP_LAST:]
+    for d, name in found:
+        path = os.path.join(out_dir, name)
+        try:
+            if d < oldest and d not in latest and st.S_ISREG(os.lstat(path).st_mode):
+                os.unlink(path)
+        except OSError:
+            continue
 
 
 def mark_stopped(out_dir: str, now: datetime) -> None:

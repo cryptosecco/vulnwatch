@@ -2,6 +2,7 @@
 import os
 from typing import Callable, Iterable, List, Tuple
 
+from . import limits
 from .context import HostContext
 from .fs import ReadError, read_head, under
 from .model import CheckResult, at_least
@@ -83,7 +84,7 @@ def run_steps(r: CheckResult, steps: List[Tuple[str, Callable[[], None]]]) -> No
 def guarded(r: CheckResult, kind: str, path: str, fn: Callable, *args):
     """One broken file must not blind a step. What was known about it yesterday is kept."""
     try:
-        return fn(*args)
+        return limits.timed(limits.PROGRAM, fn, *args)
     except ReadError as e:
         if e.reason != "missing":
             r.unseen.append((kind, path, e.reason))

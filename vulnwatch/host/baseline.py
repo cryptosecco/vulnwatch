@@ -10,7 +10,7 @@ from .model import SEVERITIES, CheckResult, HostEntry
 # Only the Sunday check sees these: on the other days their absence means nothing.
 WEEKLY = ("executable", "app_signature")
 # Why nothing is known today about what is under a path.
-_UNREAD = ("denied", "protected", "too_big", "cloud", "symlink", "not_regular", "malformed", "error", "depth", "limit", "secret")
+_UNREAD = ("denied", "protected", "too_big", "cloud", "symlink", "not_regular", "malformed", "error", "depth", "limit", "secret", "time")
 
 
 @dataclass

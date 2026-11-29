@@ -2,6 +2,7 @@
 import os
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import limits
 from .commands import Script
 from .common import is_macho, program_reasons, worst_of
 from .context import HostContext
@@ -73,7 +74,7 @@ class Runs:
         self.done.add(real)
         self.ctx.candidate(real, kind)
         try:
-            reasons, fp, text = self._look(real, judged)
+            reasons, fp, text = limits.timed(limits.PROGRAM, self._look, real, judged)
         except ReadError as e:
             self.r.unseen.append((kind, real, e.reason))
             return [("unread_script", "medium")]
@@ -83,7 +84,11 @@ class Runs:
         self.r.entries.append(HostEntry(self.check, kind, self.ctx.show(real), worst_of(s for _, s in reasons), os.path.basename(real),
                                         real, fp, tuple(dict.fromkeys(x for x, _ in reasons))))
         if text is not None:
-            text_hits(self.ctx, self.r, self.check, real, text, "script", True)
+            try:
+                limits.timed(limits.FILE, text_hits, self.ctx, self.r, self.check, real, text, "script", True)
+            except ReadError as e:
+                self.r.unseen.append((kind, real, e.reason))
+                return [("unread_script", "medium")]
         return []
 
     def _place(self, path: str) -> List[Tuple[str, str]]:

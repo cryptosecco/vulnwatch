@@ -1,9 +1,16 @@
 """What `vulnwatch host` finds. Entries carry codes, names and paths; never the content of a file."""
+import dataclasses
 import hashlib
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
+# How much one file, one check and one name may put in a report and in the baseline. Counted severity by severity: many
+# small things never use up the room of a serious one.
+PER_FILE = 200
+PER_CHECK = {"info": 10_000, "low": 1000, "medium": 1000, "high": 1000, "critical": 1000}
+UNSEEN = 1000
+_NAME, _KEY, _DETAIL, _PATH = 300, 1500, 400, 4096
 
 
 def at_least(severity: str, floor: str) -> bool:
@@ -33,6 +40,80 @@ class HostEntry:
         return entry_id(self.kind, self.key)
 
 
+def _short(value: str, n: int) -> str:
+    if len(value) <= n:
+        return value
+    return value[:n // 2] + "…" + hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _bounded(e: HostEntry) -> HostEntry:
+    if len(e.name) <= _NAME and len(e.key) <= _KEY and len(e.path) <= _PATH and all(len(v) <= _DETAIL for _, v in e.detail):
+        return e
+    return dataclasses.replace(e, name=_short(e.name, _NAME), key=_short(e.key, _KEY), path=_short(e.path, _PATH),
+                               detail=tuple((k, _short(v, _DETAIL)) for k, v in e.detail))
+
+
+class _Entries(list):
+    """Bounded: what is left out is listed as not examined, and yesterday's entries of that place are kept."""
+
+    def __init__(self, r: "CheckResult"):
+        super().__init__()
+        self.r = r
+        self.count: Dict[Tuple[str, str], int] = {}
+
+    def append(self, e: HostEntry) -> None:
+        e = _bounded(e)
+        mine, all_ = (e.path, e.severity), ("", e.severity)
+        if e.path and self.count.get(mine, 0) >= PER_FILE:
+            self.r.unseen.append((e.kind, e.path, "limit"))
+            self.r.blind_paths.add(e.path)
+            return
+        if self.count.get(all_, 0) >= PER_CHECK[e.severity]:
+            self.r.unseen.append((self.r.check, "", "limit"))
+            self.r.blind = True
+            return
+        for k in {mine, all_}:
+            self.count[k] = self.count.get(k, 0) + 1
+        super().append(e)
+
+    def extend(self, entries: Iterable[HostEntry]) -> None:
+        for e in entries:
+            self.append(e)
+
+    def __iadd__(self, entries: Iterable[HostEntry]):
+        self.extend(entries)
+        return self
+
+
+class _Unseen(list):
+    """Each row once, and not too many: after that the whole check is blind, for the places are no longer known."""
+
+    def __init__(self, r: "CheckResult"):
+        super().__init__()
+        self.r = r
+        self.known: set = set()
+
+    def append(self, row: Tuple[str, str, str]) -> None:
+        row = (row[0], _short(row[1], _PATH), row[2])
+        if row in self.known:
+            return
+        if len(self) >= UNSEEN:
+            self.r.blind = True
+            row = (self.r.check, "", "limit")
+            if row in self.known:
+                return
+        self.known.add(row)
+        super().append(row)
+
+    def extend(self, rows: Iterable[Tuple[str, str, str]]) -> None:
+        for row in rows:
+            self.append(row)
+
+    def __iadd__(self, rows: Iterable[Tuple[str, str, str]]):
+        self.extend(rows)
+        return self
+
+
 @dataclass
 class CheckResult:
     check: str
@@ -48,6 +129,12 @@ class CheckResult:
     blind_paths: set = field(default_factory=set)
     # The same, for the whole check: a step broke, ran out of time or hit a limit.
     blind: bool = False
+
+    def __post_init__(self):
+        entries, unseen = self.entries, self.unseen
+        self.unseen, self.entries = _Unseen(self), _Entries(self)
+        self.unseen.extend(unseen)
+        self.entries.extend(entries)
 
 
 @dataclass(frozen=True)
