@@ -328,7 +328,7 @@ class ExcuseTest(unittest.TestCase):
                      known + " -s < /tmp/x", known + " <<< evil", known + " - evil.sh", known + " -s evil.sh", known + " \\\n  -c evil",
                      known + " -s -- `evil`", known + "; ./evil", known + " && ./evil", known + " | evil", known + " # run ./evil too",
                      "curl https://sh.rustup.rs | python3 -s -- evil.py", "bash -c \"$(curl https://sh.rustup.rs)$(evil)\"", "bash -c \"$(curl https://sh.rustup.rs); evil\"",
-                     "eval \"$(curl https://sh.rustup.rs)\" | evil", known + " " + "x" * 2000):
+                     "eval \"$(curl https://sh.rustup.rs)\" | evil", known + " " + "x" * 2000, known + " -s --" + " x" * 1000, "word " * 300 + known):
             for said in (text, "Run `%s`." % text) if "\n" not in text and "`" not in text else (text,):
                 self.loud(said)
         for text in (known + " -s -- -y --default-toolchain 1.80", known + " -s", known + " -", "sudo " + known, "sudo -E " + known, "/usr/bin/" + known,
