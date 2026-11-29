@@ -5,7 +5,7 @@ import re
 from typing import List, Optional, Tuple
 
 from .commands import INTERPRETERS, Script, scripts, scripts_of
-from .common import blind, guarded, on_disk, program_reasons, read_plist, run_steps, worst_of
+from .common import CONTROL, blind, guarded, on_disk, program_reasons, read_plist, run_steps, worst_of
 from .context import HostContext
 from .fs import ReadError, list_dir, read_bytes, read_text, real_path, resolve
 from .model import CheckResult, HostEntry
@@ -50,7 +50,7 @@ def _launch_entry(ctx: HostContext, r: CheckResult, runs: Runs, kind: str, path:
     found: List[Script] = []
     real = resolve(path, ctx.guard)
     data = read_bytes(real)
-    doc = read_plist(ctx, real, data)
+    doc, lossy = read_plist(ctx, real, data)
     if doc is None:
         reasons.append(("unreadable_plist", "medium"))
         fp = digest(data.hex())
@@ -66,6 +66,10 @@ def _launch_entry(ctx: HostContext, r: CheckResult, runs: Runs, kind: str, path:
         reasons += [(h.code, h.severity) for h in scan(" ".join(args), "exec")]
         fp = digest(label, *redact_argv(args), "|", *env, "|", doc.get("RunAtLoad"), bool(doc.get("KeepAlive")),
                     str(doc.get("StartInterval"))[:40], _names(doc.get("WatchPaths")))
+        if lossy or any(s.path is not None and CONTROL.search(s.path) for s in found):
+            reasons.append(("control_characters", "medium"))
+        if lossy:  # whatever was replaced
+            fp = digest(fp, data.hex())
         ctx.candidate(path, kind)
     reals = []
     for s in found:

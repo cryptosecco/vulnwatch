@@ -142,6 +142,8 @@ REASONS: Dict[str, Tuple[str, str]] = {
     "unread_script": ("runs a script that could not be read: not examined", "lancia uno script che non si è potuto leggere: non esaminato"),
     "credential_name": ("a script with the name of a credential file: its text is not read",
                         "uno script col nome di un file di credenziali: il testo non si legge"),
+    "control_characters": ("control characters in it: what it really runs cannot be told for sure",
+                           "contiene caratteri di controllo: non si può dire con certezza che cosa lancia"),
     "unread_plist": ("could not be read or judged", "non si è potuto leggere o giudicare"),
     "git_runs_program": ("git runs a program", "git lancia un programma"),
     "unread_denied": ("cannot be read", "non si può leggere"),
