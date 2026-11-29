@@ -172,7 +172,7 @@ Spenta di base. Per accenderla metti `"host": {"quarantine": true}` in `config/c
 
 I file che richiedono l'amministratore (per esempio in `/Library/LaunchDaemons`) vengono riferiti come non spostati.
 
-**Rimettere a posto:** `vulnwatch restore` elenca cosa c'è in quarantena, `vulnwatch restore <id>` rimette l'elemento dov'era, con lo stesso contenuto, permessi (esclusi i bit speciali come setuid), date e attributi, e ricarica il suo agente di avvio se era caricato. Si rifiuta se qualcos'altro ha preso quel nome, se la cartella non c'è più o è diventata un collegamento, o se il contenuto è cambiato in quarantena, pacchetti compresi. Un elemento segnato «spostato per errore» torna così com'è.
+**Rimettere a posto:** `vulnwatch restore` elenca cosa c'è in quarantena, `vulnwatch restore <id>` rimette l'elemento dov'era, con lo stesso contenuto, permessi (esclusi i bit speciali come setuid), date e attributi, e ricarica il suo agente di avvio se era caricato. Si rifiuta se qualcos'altro ha preso quel nome, se la cartella non c'è più o è diventata un collegamento, o se il contenuto è cambiato in quarantena, pacchetti compresi. Un elemento segnato «spostato per errore» torna col contenuto che ha e coi permessi che aveva.
 
 **Disinstallare:** `--uninstall --purge` si rifiuta finché c'è qualcosa in quarantena. `--uninstall` da solo lascia lì i file ma toglie il comando `restore`: rimettili prima, o reinstalla dopo. Senza vulnwatch, ogni elemento è `quarantine/<data>/<id>/item`, e `meta.json` accanto contiene percorso e permessi originali.
 

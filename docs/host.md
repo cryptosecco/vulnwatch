@@ -172,7 +172,7 @@ Off by default. To turn it on, set `"host": {"quarantine": true}` in `config/con
 
 Files that need the administrator (for example in `/Library/LaunchDaemons`) are reported as not moved.
 
-**Putting it back:** `vulnwatch restore` lists what is in quarantine, `vulnwatch restore <id>` puts the item back where it was, with the same content, permissions (special bits such as setuid excepted), dates and attributes, and loads its launch agent again if it was loaded. It refuses if something else has taken the name, if the folder is gone or has become a link, or if the content changed in quarantine, packages included. An item marked "moved by mistake" goes back as it is.
+**Putting it back:** `vulnwatch restore` lists what is in quarantine, `vulnwatch restore <id>` puts the item back where it was, with the same content, permissions (special bits such as setuid excepted), dates and attributes, and loads its launch agent again if it was loaded. It refuses if something else has taken the name, if the folder is gone or has become a link, or if the content changed in quarantine, packages included. An item marked "moved by mistake" goes back with the content it has and the permissions it had.
 
 **Uninstalling:** `--uninstall --purge` refuses while something is in quarantine. `--uninstall` alone keeps the files there but removes the `restore` command: put them back first, or reinstall later. Without vulnwatch, each item is `quarantine/<date>/<id>/item`, and `meta.json` next to it holds its original path and permissions.
 

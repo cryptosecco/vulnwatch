@@ -571,7 +571,7 @@ def _restore(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
     mode = _mode(meta)
     if mode is None:
         raise Refused("unknown_id")
-    stuck = meta.get("status") == "stuck"  # another file, moved by mistake: it goes back as it is
+    stuck = meta.get("status") == "stuck"  # moved by mistake: it goes back with the content it has
     parent, name = os.path.split(path)
     try:
         pfd = _open_dir(parent)
@@ -611,6 +611,8 @@ def _restore(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
             # Only the ordinary permissions: special bits (setuid) are not given back.
             os.chmod(_ITEM, mode & 0o777, dir_fd=qfd, follow_symlinks=False)
             opened = True
+        elif info.st_ino == meta.get("ino") and (info.st_mode ^ mode) & 0o777:
+            os.chmod(_ITEM, mode & 0o777, dir_fd=qfd, follow_symlinks=False)  # the very file: looking at it had changed them
         try:
             _rename(qfd, _ITEM, pfd, name)
         except OSError as e:

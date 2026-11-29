@@ -294,6 +294,28 @@ class CheckedTest(RecoverCase):
             self.assertTrue(f.read().startswith(b"rewritten"))
         self.assertEqual(stat.S_IMODE(os.lstat(self.p).st_mode), 0o755)
 
+    def test_the_same_file_stuck_gets_its_permissions_back(self):
+        """Its folder was gone: reading it had changed its permissions, and `restore` left them so."""
+        real, away = q._rename, os.path.dirname(self.p) + ".away"
+        os.chmod(self.p, 0o744)
+
+        def rename(*a):
+            real(*a)
+            with open(self.item(), "ab") as f:
+                f.write(b"rewritten")
+            raise Killed
+        self.kill("_rename", rename)
+        os.rename(os.path.dirname(self.p), away)
+        self.assertEqual(self.recovered(self.go(1)), [("failed", ["stuck"])])
+        os.rename(away, os.path.dirname(self.p))
+        self.h.put("home/.local/bin/evil", b"in the way")
+        self.assertEqual(q.restore(self.h.ctx(), self.note()["id"])["problems"], ["exists"])
+        os.unlink(self.p)
+        self.assertEqual(q.restore(self.h.ctx(), self.note()["id"])["status"], "restored")
+        self.assertEqual(stat.S_IMODE(os.lstat(self.p).st_mode), 0o744)
+        with open(self.p, "rb") as f:
+            self.assertTrue(f.read().endswith(b"rewritten"))
+
     def test_a_link_in_place_of_the_item(self):
         self.kill_after_the_move()
         target = self.h.put("home/precious", b"precious", 0o644)
