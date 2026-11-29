@@ -290,6 +290,7 @@ def scan(text: str, context: str, slashes: bool = False, mentions: bool = True) 
     lines = text.split("\n")
     reading = _Reading(text, lines, mentions) if context == "prompt" else None
     rows: List[int] = []
+    expands: Dict[int, Optional[bool]] = {}
     hits: List[Hit] = []
     low = text.lower()
     for code, (rx, sev) in _PATTERNS.items():
@@ -299,12 +300,17 @@ def scan(text: str, context: str, slashes: bool = False, mentions: bool = True) 
         for m in rx.finditer(text):
             i = bisect.bisect_right(starts, m.start()) - 1
             if reading is None:
-                rows = rows or [0] + [m.end() for m in _ROW_END.finditer(text)]
-                row = rows[bisect.bisect_right(rows, m.start()) - 1]
-                if _comment(text[row:row + 400].lstrip(" \t"), slashes):
+                rows = rows or [0] + [m.end() for m in _ROW_END.finditer(text)] + [len(text) + 1]
+                r = bisect.bisect_right(rows, m.start()) - 1
+                if r not in expands:
+                    expands[r] = _comment(text, rows[r], rows[r + 1], slashes)
+                if expands[r] is False:
                     continue
+            doubtful = reading is None and expands[r] is True
             start, end = m.start() - starts[i], min(len(lines[i]), m.end() - starts[i])
             severity = sev[idx]
+            if doubtful and severity == "high":
+                severity = "medium"
             if reading is not None:
                 # A host named in passing is not traffic towards it: an address, or a command that takes one, is.
                 if code in ("exfil_endpoint", "bot_endpoint") and not _TOWARDS.search(lines[i][max(0, start - 120):start]):
@@ -314,7 +320,7 @@ def scan(text: str, context: str, slashes: bool = False, mentions: bool = True) 
             if code == "credential_exfil" and context != "exec" and severity == "high" and len(lines[i]) > _LONG and _distance(m.group(0)) > _NEAR:
                 severity = "medium"  # on a line of a minified file everything is next to everything
             hits.append(Hit(code, i + 1, severity))
-            full += severity == sev[idx]
+            full += severity == sev[idx] and not doubtful
             if full >= _MAX_HITS:
                 break
     # In code nobody reads as instructions, a hidden character is a reason to look, not yet an alarm.
@@ -344,8 +350,16 @@ _ROW_END = re.compile("\r\n|[\n\r\u2028\u2029]")
 _NOT_A_COMMENT = re.compile(r"#[A-Za-z_$][\w$]*[ \t]*[=(;{]|//+[\w.+-]+/")  # a private field of JavaScript, a path
 
 
-def _comment(row: str, slashes: bool) -> bool:
-    return row.startswith("//" if slashes else "#") and not _NOT_A_COMMENT.match(row)
+# What a here-document or a string of many lines executes, and to which a comment sign means nothing.
+_EXPANDS = re.compile(r"\$\(|`|\{")
+
+
+def _comment(text: str, start: int, end: int, slashes: bool) -> Optional[bool]:
+    """None: the row is no comment. True: it looks like one, but inside a string something in it would be executed."""
+    row = text[start:min(end, start + 400)].lstrip(" \t")
+    if not row.startswith("//" if slashes else "#") or _NOT_A_COMMENT.match(row):
+        return None
+    return bool(_EXPANDS.search(text, start, end))
 
 
 _TOWARDS = re.compile(r"://[^\s\"'`]*$|(?:curl|wget|\bnc|ncat|fetch|requests\.\w+|urlopen)\b[^|;]*$", re.IGNORECASE)

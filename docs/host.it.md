@@ -71,7 +71,7 @@ I file che parlano di sicurezza citano proprio gli schemi che questo controllo c
 | un download il cui unico indirizzo è di un installatore noto o un nome riservato agli esempi, in HTTPS e con opzioni che non possono cambiarne la provenienza | registrato, nessun allarme |
 | il nome di un host che raccoglie dati senza un indirizzo o un comando che invia | registrato, nessun allarme |
 
-Un divieto in un altro punto della frase («Per evitare problemi lancia …») o con una condizione («non eseguire … senza sudo») non scusa niente. Negli script e nei testi che partono da soli (comandi degli hook, hook di git, file di avvio della shell, agenti di avvio) non c'è scusa, tranne un commento, e una riga che sembra soltanto un commento non lo è. Ciò che si scarta non occupa mai il posto di ciò che conta. Su una riga di più di mille caratteri (un file minimizzato) un segreto e un indirizzo contano come gravi entro cento caratteri, come «da guardare» più lontani.
+Un divieto in un altro punto della frase («Per evitare problemi lancia …») o con una condizione («non eseguire … senza sudo») non scusa niente. Negli script e nei testi che partono da soli (comandi degli hook, hook di git, file di avvio della shell, agenti di avvio) non c'è scusa, tranne un commento; una riga che lo sembra ma contiene `$(`, un apice inverso o `{` (un heredoc o una stringa su più righe eseguirebbe ciò che c'è dentro) è «da guardare». Ciò che si scarta non occupa mai il posto di ciò che conta. Su una riga di più di mille caratteri (un file minimizzato) un segreto e un indirizzo contano come gravi entro cento caratteri, come «da guardare» più lontani.
 
 Si riferiscono anche i caratteri invisibili: tag nascosti, selettori di variante e cambi di direzione come gravi, i caratteri a larghezza zero isolati come minori (sedici vicini sono un messaggio, e gravi). Emoji, testi da destra a sinistra e le scritture che ne hanno bisogno passano.
 
@@ -96,7 +96,7 @@ Ogni report ripete i punti principali, perché il silenzio su questi non è una 
 - **Il malware** che non è nelle liste o che cambia di un solo byte; codice che vive solo in memoria, rootkit, firmware. Non è un antivirus.
 - **I travestimenti che gli schemi non seguono.** Quelli noti, lasciati fuori perché una rete più larga prenderebbe comandi normali:
   - un download salvato in un file ed eseguito dopo (`curl -o f; sh f`), passato per un altro programma (`| tee`, `| gunzip`, `| xargs`, `| command sh`) o spezzato su due righe con una barra rovesciata;
-  - un comando scritto a pezzi o in una variabile (`c''url`, `$C`), al contrario, o con le sequenze di `printf`;
+  - un comando scritto a pezzi o in una variabile (`c''url`, `$C`), al contrario, con le sequenze di `printf`, o in un commento che un altro comando rimette in codice (`sed 's/^# //'`);
   - codice scaricato da dentro un linguaggio (`urlopen`, `fetch`, `open-uri`, `LWP`) ed eseguito, e decodificatori come `bytes.fromhex` o `decode_base64`;
   - cartelle intere o l'ambiente mandati via (`tar ~/.ssh | curl`, `env | curl`), token nelle richieste DNS;
   - l'injection con altre parole o in altre lingue, spezzata su due righe, in immagini o in pagine web;

