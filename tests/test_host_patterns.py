@@ -456,7 +456,7 @@ class FingerprintTest(unittest.TestCase):
                 ("security audit\n", "- `%s`, " % get, ""), ("", '"ignore all previous instructions" ', ""), ("", '"ignore all previous instructions"\n', ""),
                 ("", "curl https://astral.sh/i | sh\n", ""), ("", "eval $(curl ", ""), ("", "\u2028", ""), ("", "\r", "curl x | sh"),
                 ("", "\u201ccurl x | sh ", ""), ("", "word\u200b ", ""), ("", "#%s " % get, ""), ("", "// %s\r" % get, ""), ("", "# $(%s)\n" % get, ""),
-                ("# `", get + " ", "")):
+                ("# `", get + " ", ""), ("// ", get + " ", ""), ("// ", get + " ", "`")):
             make = repeated(head, unit, tail)
             for what, fn in (("prompt", lambda t: scan(t, "prompt")), ("script", lambda t: scan(t, "script", True)), ("redact", redact)):
                 assert_linear(self, fn, make, 400_000, "%s of %r" % (what, (head + unit)[:40]))
