@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import time
@@ -6,7 +7,7 @@ import unittest
 from tests.host_helpers import FakeHost
 from vulnwatch.host import common
 from vulnwatch.host.fs import ReadError
-from vulnwatch.host.baseline import diff, from_dict, to_base
+from vulnwatch.host.baseline import diff, from_dict, still_ignored, to_base
 from vulnwatch.host.model import CheckResult, HostEntry
 from vulnwatch.store import Store
 
@@ -141,6 +142,34 @@ class StateNumbersTest(unittest.TestCase):
             seen.append(self.s.state_numbers())
         self.assertEqual({k: v["count"] for k, v in seen[-1].items()}, {"ignores": 2, "restored": 2})
         self.assertEqual({len(v["digest"]) for v in seen[-1].values()}, {16})
+
+    def test_what_an_ignore_covers_is_counted_too(self):
+        x = e("k", sev="high")
+        self.s.save_host_base("2026-11-03", to_base([x], {}, "2026-11-03"))
+        self.s.add_ignore(x.id, "why", "2026-01-01")
+        self.assertEqual(self.s.host_ignores(), {x.id: ("1", "high", "why")})
+        one = self.s.state_numbers()["ignores"]
+        self.s._db.execute("UPDATE host_ignored SET doc = ?", (json.dumps(["other", "critical"]),))
+        self.assertNotEqual(self.s.state_numbers()["ignores"]["digest"], one["digest"])
+        for damaged in ("", "{", "3", "[1]", '["1", "high", "x"]', '["1", "loud"]'):
+            self.s._db.execute("UPDATE host_ignored SET doc = ?", (damaged,))
+            self.assertEqual(still_ignored([x], self.s.host_ignores()), {}, damaged)
+        self.s.add_ignore(x.id, "why", "2026-01-01")
+        self.assertEqual(still_ignored([x], self.s.host_ignores()), {x.id: "why"})
+        self.s._db.execute("DELETE FROM ignores")
+        self.assertEqual(self.s.host_ignores(), {})
+
+    def test_the_base_that_counts_is_the_last_one_written(self):
+        """A wrong clock left one dated in the future."""
+        self.s.save_host_base("2099-01-01", to_base([e("k", fp="old")], {}, "2099-01-01"))
+        self.s.save_host_base("2026-11-03", to_base([e("k", fp="now")], {}, "2026-11-03"))
+        self.s.add_ignore(e("k").id, "why", "2026-01-01")
+        self.assertEqual([v[0] for v in self.s.host_ignores().values()], ["now"])
+
+    def test_an_id_the_check_does_not_know_covers_nothing(self):
+        self.s.save_host_base("2026-11-03", to_base([e("k")], {}, "2026-11-03"))
+        self.s.add_ignore("a" * 12, "a vulnerability", "2026-01-01")
+        self.assertEqual((self.s.ignores(), self.s.host_ignores()), ({"a" * 12: "a vulnerability"}, {}))
 
     def test_order_does_not_matter(self):
         self.s.add_ignore("a", "1", "d")

@@ -84,8 +84,8 @@ def run_host(ctx: HostContext, report_dir: str, deep: bool, dev: bool = False, n
         held = _held(ctx)
         gone = [e for e in d.gone if not any(_in_quarantine(e.path, x) for x in held)]
         doc = baseline.to_base(d.entries, dict(d.kept, **_first_seen(d)), date)
-        ignores = ctx.store.ignores()
         kept = [e for e in map(baseline.from_dict, d.kept.values()) if e is not None]
+        ignores = baseline.still_ignored(d.entries + kept, ctx.store.host_ignores())
         s = HostSummary(date, base_date is None, results, baseline.shown(d.entries, d.status, base_date is None, ignores), d.status,
                         baseline.shown(gone, {}, True), ignores, malhash.status(ctx.store), on,
                         actions, state, base_date, baseline.shown(kept, {}, True, ignores), base_used,

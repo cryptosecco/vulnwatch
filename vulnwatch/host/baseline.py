@@ -60,6 +60,12 @@ def _not_looked_at(e: HostEntry, kinds: set, checks: set, places: set) -> bool:
     return bool(e.path) and any(under(e.path, p) for p in places)
 
 
+def _status(was: Optional[HostEntry], e: HostEntry) -> str:
+    if was is None:
+        return "new"
+    return "changed" if was.fingerprint != e.fingerprint or SEVERITIES.index(e.severity) > SEVERITIES.index(was.severity) else "same"
+
+
 def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict]) -> Diff:
     entries = _unique(results)
     old: Dict[str, Tuple[HostEntry, dict]] = {}
@@ -67,15 +73,7 @@ def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict])
         e = from_dict(d)
         if e is not None:
             old[e.id] = (e, d)
-    status = {}
-    for e in entries:
-        was = old.get(e.id)
-        if was is None:
-            status[e.id] = "new"
-        elif was[0].fingerprint != e.fingerprint or SEVERITIES.index(e.severity) > SEVERITIES.index(was[0].severity):
-            status[e.id] = "changed"
-        else:
-            status[e.id] = "same"
+    status = {e.id: _status(old[e.id][0] if e.id in old else None, e) for e in entries}
     kinds = set().union(*(r.blind_kinds for r in results)) if results else set()
     if not any(r.check == "deep" and r.error is None for r in results):
         kinds |= set(WEEKLY)
@@ -93,21 +91,45 @@ def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict])
     return Diff(entries, status, gone, kept, {i: d for i, (_, d) in old.items()})
 
 
-def shown(entries: Iterable[HostEntry], status: Dict[str, str], settled: bool, ignored: Iterable[str] = ()) -> List[HostEntry]:
-    """What a report shows: identical things in several places once, and with a milder severity what is known and has not
-    changed (`settled`: all of it, on the first run). The baseline keeps every one of them, as it was found."""
+def _grouped(entries: Iterable[HostEntry], status: Dict[str, str], settled: bool, ignored: Iterable[str]) -> List[List[HostEntry]]:
     ignored = set(ignored)
-    out: List[HostEntry] = []
+    out: List[List[HostEntry]] = []
     groups: Dict[tuple, List[HostEntry]] = {}
     for e in entries:
         st = status.get(e.id, "")
         if e.later and (settled or st == "same"):
             e = dataclasses.replace(e, severity=e.later)
         if e.group:
-            groups.setdefault((e.check, e.kind, e.group, e.severity, st), []).append(e)
+            groups.setdefault((e.check, e.kind, e.group, e.severity, st, e.id in ignored), []).append(e)
         else:
-            out.append(e)
-    for es in groups.values():
-        es.sort(key=lambda e: (e.id not in ignored, e.path, e.key))
-        out.append(dataclasses.replace(es[0], also=tuple(e.path for e in es[1:])) if len(es) > 1 else es[0])
+            out.append([e])
+    return out + [sorted(es, key=lambda e: (e.path, e.key)) for es in groups.values()]
+
+
+def shown(entries: Iterable[HostEntry], status: Dict[str, str], settled: bool, ignored: Iterable[str] = ()) -> List[HostEntry]:
+    """What a report shows: identical things in several places once (never an ignored one with one that is not), and with a
+    milder severity what is known and has not changed (`settled`: all of it, on the first run). The baseline keeps every
+    one of them, as it was found."""
+    return [dataclasses.replace(es[0], also=tuple(e.path for e in es[1:])) if len(es) > 1 else es[0]
+            for es in _grouped(entries, status, settled, ignored)]
+
+
+def still_ignored(entries: Iterable[HostEntry], ignores: Dict[str, Tuple[str, str, str]]) -> Dict[str, str]:
+    """Entry id -> reason, of what is as it was when the owner ignored it: the same content, and not worse."""
+    out = {}
+    for e in entries:
+        fp, severity, reason = ignores.get(e.id, ("", "", ""))
+        if severity in SEVERITIES and fp == e.fingerprint and SEVERITIES.index(e.severity) <= SEVERITIES.index(severity):
+            out[e.id] = reason
     return out
+
+
+def covered(entry_id: str, base: List[dict], before: List[dict], settled: bool, ignores: Dict[str, Tuple[str, str, str]]) -> List[HostEntry]:
+    """What the report of this base showed as one entry, as it was found: all that ignoring that entry ignores."""
+    was = {e.id: e for e in map(from_dict, before) if e is not None}
+    now = {e.id: e for e in map(from_dict, base) if e is not None}
+    status = {i: _status(was.get(i), e) for i, e in now.items()}
+    for es in _grouped(now.values(), status, settled, still_ignored(now.values(), ignores)):
+        if any(e.id == entry_id for e in es):
+            return [now[e.id] for e in es]
+    return []

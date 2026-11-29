@@ -7,6 +7,7 @@ import sqlite3
 import uuid
 from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
+from .host import baseline
 from .i18n import t
 from .model import (
     Advisory,
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS hashes (sha256 TEXT NOT NULL, source TEXT NOT NULL, p
 CREATE TABLE IF NOT EXISTS host_base (date TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS host_restored (path TEXT NOT NULL, identity TEXT NOT NULL, restored_at TEXT NOT NULL,
     PRIMARY KEY (path, identity));
+CREATE TABLE IF NOT EXISTS host_ignored (entry_id TEXT PRIMARY KEY, ignore_id TEXT NOT NULL, doc TEXT NOT NULL);
 """
 
 
@@ -173,14 +175,32 @@ class Store:
 
     # ignores
     def add_ignore(self, fid: str, reason: str, created_at: str) -> None:
-        self._db.execute(
-            "INSERT OR REPLACE INTO ignores (finding_id, reason, created_at) VALUES (?, ?, ?)",
-            (fid, reason, created_at),
-        )
-        self._db.commit()
+        """An entry of the host check is ignored as the last check found it: those places, with that content."""
+        row = self._db.execute("SELECT date, doc FROM host_base ORDER BY rowid DESC LIMIT 1").fetchone()
+        seen = []
+        if row is not None:
+            before, old, _ = self.host_base(row[0])
+            doc = json.loads(row[1])
+            seen = baseline.covered(fid, doc if isinstance(doc, list) else [], old, before is None, self.host_ignores())
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO ignores (finding_id, reason, created_at) VALUES (?, ?, ?)", (fid, reason, created_at))
+            self._db.executemany("INSERT OR REPLACE INTO host_ignored (entry_id, ignore_id, doc) VALUES (?, ?, ?)",
+                                 [(e.id, fid, json.dumps([e.fingerprint, e.severity])) for e in seen])
 
     def ignores(self) -> Dict[str, str]:
         return {fid: reason for fid, reason in self._db.execute("SELECT finding_id, reason FROM ignores")}
+
+    def host_ignores(self) -> Dict[str, Tuple[str, str, str]]:
+        """Entry id -> (fingerprint, severity, reason) of what is ignored on this Mac."""
+        out: Dict[str, Tuple[str, str, str]] = {}
+        for i, doc, reason in self._db.execute(
+                "SELECT h.entry_id, h.doc, i.reason FROM host_ignored h JOIN ignores i ON i.finding_id = h.ignore_id"):
+            try:
+                fp, severity = json.loads(doc)
+            except (TypeError, ValueError):  # damaged: it ignores nothing
+                continue
+            out[i] = (str(fp), str(severity), reason)
+        return out
 
     # malware hash lists
     def hash_files(self, source: str) -> Dict[str, str]:
@@ -277,10 +297,11 @@ class Store:
     def state_numbers(self) -> Dict[str, dict]:
         """How many, and a digest, of what the owner ignores and of what they put back: to be kept outside this Mac."""
         out = {}
-        for name, query in (("ignores", "SELECT finding_id, reason, created_at FROM ignores"),
-                            ("restored", "SELECT path, identity, restored_at FROM host_restored")):
+        for name, query, more in (("ignores", "SELECT finding_id, reason, created_at FROM ignores", "SELECT entry_id, ignore_id, doc FROM host_ignored"),
+                                  ("restored", "SELECT path, identity, restored_at FROM host_restored", None)):
             rows = sorted(json.dumps(row) for row in self._db.execute(query))
-            out[name] = {"count": len(rows), "digest": hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()[:16]}
+            covered = sorted(json.dumps(row) for row in self._db.execute(more)) if more else []
+            out[name] = {"count": len(rows), "digest": hashlib.sha256("\n".join(rows + covered).encode("utf-8")).hexdigest()[:16]}
         return out
 
 
