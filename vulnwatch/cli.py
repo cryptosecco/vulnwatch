@@ -196,7 +196,8 @@ def _restore(cfg: Config, eid: Optional[str]) -> int:
         if eid is None:
             items = quarantine.listing(ctx)
             for x in items:
-                print("%s  %s  %s" % (x["id"], clean_text(x["time"], 20), clean_text(x["path"], 400)))
+                note = {"moving": t("interrupted halfway", "interrotto a metà"), "stuck": t("moved by mistake", "spostato per errore")}.get(x["status"])
+                print("%s  %s  %s%s" % (x["id"], clean_text(x["time"], 20), clean_text(x["path"], 400), "  (%s)" % note if note else ""))
             if not items:
                 print(t("Nothing in quarantine.", "Nessun elemento in quarantena."))
             return 0

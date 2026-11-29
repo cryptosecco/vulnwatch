@@ -76,7 +76,7 @@ class PathTest(ReportCase):
         doc = self.doc(s)
         self.assertEqual(set(doc["untrusted_fields"]), {"entries[].name", "entries[].path", "entries[].detail", "gone[].name", "gone[].path",
                                                         "gone[].detail", "not_examined[].path", "actions[].path", "actions[].where",
-                                                        "actions[].package", "actions[].version", "lists[].errors", "errors[]"})
+                                                        "actions[].package", "actions[].version", "lists[].errors", "errors[]", "quarantine[].path", "quarantine[].where"})
 
     def test_italian(self):
         set_language("it")

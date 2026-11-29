@@ -159,7 +159,7 @@ def _action(a: dict) -> str:
 
 
 def _malware(s: HostSummary) -> List[str]:
-    by_path = {a.get("path"): a for a in s.actions}
+    by_path = {a.get("path"): a for a in s.actions if a.get("action") != "recover"}
     out: List[str] = []
     for e in sorted((e for e in s.entries if e.kind in MALWARE_KINDS), key=_rank):
         out += _block(e, _state(s.status[e.id]) if s.status[e.id] != "same" else "")
@@ -168,6 +168,30 @@ def _malware(s: HostSummary) -> List[str]:
         elif e.severity == "critical" and not s.quarantine_on:
             out.append(t("  - Not moved: quarantine is off.", "  - Non spostato: la quarantena è spenta."))
     return out + [_line(e, _not_today()) for e in sorted((e for e in s.kept if e.kind in MALWARE_KINDS), key=_rank)]
+
+
+def _quarantine(s: HostSummary) -> List[str]:
+    """What was moved and is still there, and what became of the moves a killed run had left halfway."""
+    heads = {"quarantined": t("A move that a killed run had left halfway was checked and completed", "Uno spostamento lasciato a metà da un giro interrotto è stato controllato e completato"),
+             "put back": t("A move that a killed run had left halfway was undone, the file is back", "Uno spostamento lasciato a metà da un giro interrotto è stato annullato, il file è tornato al suo posto"),
+             "not moved": t("A killed run had moved nothing: its note was removed", "Un giro interrotto non aveva spostato niente: la sua nota è stata tolta"),
+             "failed": t("A move that a killed run had left halfway could NOT be closed", "Uno spostamento lasciato a metà da un giro interrotto NON è stato chiuso")}
+    out = []
+    for a in s.actions:
+        if a.get("action") != "recover":
+            continue
+        names = "; ".join(texts.text(texts.PROBLEMS, p) for p in a.get("problems") or [])
+        out.append("- %s%s%s" % (heads.get(a.get("status"), a.get("status")), ": " + _place(a["path"]) if a.get("path") else "", " ⚠️ " + names if names else ""))
+        if a.get("status") == "failed" and a.get("where"):
+            out.append(t("  - It is in: %s", "  - Si trova in: %s") % _place(a["where"]))
+    states = {"moving": t("interrupted halfway", "interrotto a metà"),
+              "stuck": t("not the file that matched, moved by mistake", "non è il file che corrispondeva, spostato per errore")}
+    rows = []
+    for x in s.quarantined:
+        state = " · ⚠️ " + states[x["status"]] if x.get("status") in states else ""
+        rows.append(t("- `%s` · %s%s · `vulnwatch restore %s` puts it back", "- `%s` · %s%s · `vulnwatch restore %s` lo rimette") % (
+            x["id"], _place(str(x.get("path"))), state, x["id"]))
+    return out + _capped(rows, _MAX_LINES)
 
 
 def _not_today() -> str:
@@ -232,6 +256,7 @@ def render(s: HostSummary) -> str:
     out += [t("Quarantine is on: only known malware is moved, never a suspicion.", "La quarantena è accesa: si sposta solo il malware noto, mai un sospetto.")
             if s.quarantine_on else t("Nothing is moved: quarantine is off.", "Non si sposta niente: la quarantena è spenta."), ""]
     out += _section("⛔ " + t("Known malware", "Malware noti"), _malware(s))
+    out += _section(t("In quarantine", "In quarantena"), _quarantine(s))
     out += _section("⚠️ " + t("Serious", "Grave"), _serious(s, live))
     out += _section(t("New", "Nuovo"), _news([e for e in live if s.status[e.id] == "new"], False))
     out += _section(t("Changed", "Cambiato"), _news([e for e in live if s.status[e.id] == "changed"], True))
@@ -274,7 +299,7 @@ def to_json(s: HostSummary) -> dict:
         "summary": counts(s),
         "untrusted_fields": ["entries[].name", "entries[].path", "entries[].detail", "gone[].name", "gone[].path", "gone[].detail",
                              "not_examined[].path", "actions[].path", "actions[].where", "actions[].package", "actions[].version",
-                             "lists[].errors", "errors[]"],
+                             "quarantine[].path", "quarantine[].where", "lists[].errors", "errors[]"],
         "integrity": {"base_used": s.base_used, "base_saved": s.base_saved,
                       "lists": {x["name"]: {"count": x["count"], "digest": x["digest"], "commit": x["commit"], "expected": x["expected"],
                                             "tampered": x["tampered"], "held": x["held"]} for x in s.lists}},
@@ -287,6 +312,7 @@ def to_json(s: HostSummary) -> dict:
         "checks": {r.check: "failed" if r.error else "partial" if r.blind or r.blind_kinds or r.blind_paths else "ok" for r in s.results},
         "lists": s.lists, "errors": [defang(e, 200) for e in s.errors],
         "actions": [{k: visible_path(v) if isinstance(v, str) else v for k, v in a.items() if k != "agents"} for a in s.actions],
+        "quarantine": [{k: visible_path(v) if isinstance(v, str) else v for k, v in x.items()} for x in s.quarantined],
         "cannot_see": texts.cannot_see()}
 
 

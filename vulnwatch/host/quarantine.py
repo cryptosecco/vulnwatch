@@ -6,6 +6,7 @@ file) is left where it is and reported.
 """
 import ctypes
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import stat as st
 from typing import Dict, List, Optional, Tuple
 
 from ..sources import iso
+from . import limits
 from .context import HostContext
 from .fs import HASH_MAX, ReadError, loads, open_regular, read_text, real_path, sha256_fd, under
 from .model import Target
@@ -38,7 +40,10 @@ _TREE_FILES = 50_000
 _TREE_BYTES = 1_000_000_000
 _ITEM = "item"
 _META = "meta.json"
-_IN = ("quarantined", "moving")
+_IN = ("quarantined", "moving", "stuck")
+# Seconds, at worst.
+_PRINT, _BOOT = 20, 60
+_HASH, _TREE_TIME, _REPORT = 60, 180, 60
 
 
 class Refused(Exception):
@@ -103,12 +108,7 @@ def _allowed_path(ctx: HostContext, path: object) -> str:
 
 
 def _not_apple(ctx: HostContext, path: str) -> None:
-    places, d = [path], os.path.dirname(path)
-    while d not in ("/", ""):
-        if _BUNDLE.search(d):
-            places.append(d)
-        d = os.path.dirname(d)
-    if any(ctx.signer.is_apple(p) for p in places):
+    if any(ctx.signer.is_apple(p) for p in _places(path)):
         raise Refused("apple")
 
 
@@ -183,12 +183,38 @@ def _write_meta(qfd: int, meta: dict) -> None:
     os.rename(tmp, _META, src_dir_fd=qfd, dst_dir_fd=qfd)
 
 
-def _unload(ctx: HostContext, t: Target, path: str, problems: List[str]) -> List[dict]:
+def _agents(ctx: HostContext, t: Target, path: str) -> List[Tuple[str, str]]:
+    """The launch agents that run it, or that it is."""
     out = []
     for plist, label, program in dict.fromkeys(ctx.agents):
         inside = bool(t.package) and bool(program) and under(program, path)
-        if not inside and path not in (program, real_path(plist)):
-            continue
+        if inside or path in (program, real_path(plist)):
+            out.append((plist, label))
+    return out
+
+
+def _places(path: str) -> List[str]:
+    places, d = [path], os.path.dirname(path)
+    while d not in ("/", ""):
+        if _BUNDLE.search(d):
+            places.append(d)
+        d = os.path.dirname(d)
+    return places
+
+
+def _cost(ctx: HostContext, t: Target, path: str) -> float:
+    """How long one move can take when everything answers as late as it may."""
+    return (_TREE_TIME if t.package else _HASH) + len(_places(path)) * ctx.signer._timeout + len(_agents(ctx, t, path)) * (_PRINT + 2 * _BOOT)
+
+
+def _in_time(ctx: HostContext, seconds: float) -> None:
+    if ctx.until is not None and limits.clock() + seconds + _REPORT > ctx.until:
+        raise Refused("no_time")
+
+
+def _unload(ctx: HostContext, t: Target, path: str, problems: List[str]) -> List[dict]:
+    out = []
+    for plist, label in _agents(ctx, t, path):
         if under(plist, ctx.sys("/Library/LaunchDaemons")):
             problems.append("daemon")  # the system domain needs the owner's password
             continue
@@ -198,7 +224,7 @@ def _unload(ctx: HostContext, t: Target, path: str, problems: List[str]) -> List
         service = "gui/%d/%s" % (ctx.uid, label)
         if any(a["label"] == label for a in out):
             continue
-        r = ctx.run([LAUNCHCTL, "print", service], timeout=20)
+        r = ctx.run([LAUNCHCTL, "print", service], timeout=_PRINT)
         gone = False
         if r.returncode == 0:
             # The label is only what the file claims: the service must have been loaded from this very file.
@@ -207,7 +233,7 @@ def _unload(ctx: HostContext, t: Target, path: str, problems: List[str]) -> List
             if low == OWN_LABEL or low.startswith("com.apple.") or not m or real_path(m.group(1)) != real_path(plist):
                 problems.append("not_its_service")
                 continue
-            gone = ctx.run([LAUNCHCTL, "bootout", service], timeout=60).returncode == 0
+            gone = ctx.run([LAUNCHCTL, "bootout", service], timeout=_BOOT).returncode == 0
             if not gone:
                 problems.append("bootout")
         out.append({"plist": plist, "label": label, "unloaded": gone})
@@ -269,8 +295,7 @@ def _quarantine(ctx: HostContext, t: Target, rec: dict, log: ActionLog) -> None:
     path = _allowed_path(ctx, t.path)
     if t.package and "node_modules" not in os.path.dirname(path).split("/"):
         raise Refused("not_a_package")
-    if ctx.store.is_restored(path, _identity(t)):
-        raise Refused("restored_by_owner")
+    _in_time(ctx, _cost(ctx, t, path))
     parent, name = os.path.split(path)
     try:
         pfd = _open_dir(parent)
@@ -364,14 +389,18 @@ def run(ctx: HostContext, targets: List[Target]) -> List[dict]:
         log = ActionLog(ctx.actions_log)
     except OSError:
         pass
-    # So many matches look like a bad list: the owner decides. The count is for the day, over all the runs.
-    too_many = _used_today(ctx) + len(targets) > MAX_PER_DAY
-    for t in targets:
+    # So many matches look like a bad list: the owner decides. The count is for the day, over all the runs; what the owner
+    # has already put back is left alone, and does not count.
+    back = [ctx.store.is_restored(t.path, _identity(t)) for t in targets]
+    too_many = _used_today(ctx) + back.count(False) > MAX_PER_DAY
+    for t, restored in zip(targets, back):
         rec = {"id": t.entry_id, "path": t.path, "reason": t.reason, "sha256": t.sha256, "package": t.package, "version": t.version,
                "advisory": t.advisory, "problems": [], "status": "quarantined"}
         try:
             if log is None:
                 raise Refused("log")
+            if restored:
+                raise Refused("restored_by_owner")
             if too_many:
                 raise Refused("too_many")
             _quarantine(ctx, t, rec, log)
@@ -381,6 +410,8 @@ def run(ctx: HostContext, targets: List[Target]) -> List[dict]:
             rec["status"], rec["problems"] = "refused", [e.reason]
         except OSError as e:
             rec["status"], rec["problems"] = "failed", ["denied" if e.errno in (errno.EACCES, errno.EPERM) else "error"]
+        except Exception:  # noqa: BLE001 - the report must come out, with whatever happened in it
+            rec["status"], rec["problems"] = "failed", ["error"]
         if log is None:
             out.append(_record(ctx, "quarantine", rec))
         else:
@@ -390,34 +421,101 @@ def run(ctx: HostContext, targets: List[Target]) -> List[dict]:
     return out
 
 
-def recover(ctx: HostContext) -> None:
-    """A run that was killed halfway: close what had been moved, load again what had only been unloaded."""
+def _is_it(qfd: int, meta: dict) -> bool:
+    """The item is the very file, or folder, of the note, with the content that matched."""
+    info = os.stat(_ITEM, dir_fd=qfd, follow_symlinks=False)
+    package = meta.get("kind") == "package"
+    # The device number may change at a restart; the item sits in our own folder, so the inode is enough.
+    if info.st_ino != meta.get("ino") or info.st_dev != os.fstat(qfd).st_dev or not (st.S_ISDIR if package else st.S_ISREG)(info.st_mode):
+        return False
+    os.chmod(_ITEM, 0o700 if package else 0o500, dir_fd=qfd, follow_symlinks=False)
+    if not package:
+        fd = open_regular(_ITEM, HASH_MAX, dir_fd=qfd, to_hash=True)
+    else:
+        fd = os.open(_ITEM, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=qfd)
+    try:
+        t = Target("", "", "", sha256=str(meta.get("sha256")), package=str(meta.get("package")) if package else "", version=str(meta.get("version")))
+        return _matches(t, fd) and (not package or _tree_at(qfd) == meta.get("tree"))
+    finally:
+        os.close(fd)
+
+
+def _tree_at(qfd: int) -> str:
+    return _tree(os.path.join(os.fsdecode(fcntl.fcntl(qfd, fcntl.F_GETPATH, b"\0" * 1024).rstrip(b"\0")), _ITEM))
+
+
+def _mode(meta: dict) -> Optional[int]:
+    mode = meta.get("mode")
+    return mode if isinstance(mode, int) and not isinstance(mode, bool) and 0 <= mode <= 0o7777 else None
+
+
+def _put_back(ctx: HostContext, qfd: int, meta: dict) -> None:
+    """What was moved is not what matched: back to where it was, if nothing has taken its name."""
+    parent, name = os.path.split(_allowed_path(ctx, meta.get("path")))
+    pfd = _open_dir(parent)
+    try:
+        info, mode = os.stat(_ITEM, dir_fd=qfd, follow_symlinks=False), _mode(meta)
+        if info.st_ino == meta.get("ino") and mode is not None:  # its permissions are known: they may have been taken away
+            os.chmod(_ITEM, mode & 0o777, dir_fd=qfd, follow_symlinks=False)
+        _rename(qfd, _ITEM, pfd, name)
+    finally:
+        os.close(pfd)
+
+
+def _recover(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
+    agents = meta.get("agents")
+    agents = agents if isinstance(agents, list) else []
+    qfd = _open_dir(folder)
+    try:
+        if os.path.lexists(os.path.join(folder, _ITEM)):
+            _in_time(ctx, (_TREE_TIME if meta.get("kind") == "package" else _HASH) + len(agents) * _BOOT)
+            if _is_it(qfd, meta):
+                os.chmod(_ITEM, 0, dir_fd=qfd, follow_symlinks=False)
+                meta["status"] = "quarantined"
+                _write_meta(qfd, meta)
+                return
+            try:
+                _put_back(ctx, qfd, meta)
+            except (OSError, Refused):
+                meta["status"] = "stuck"
+                _write_meta(qfd, meta)
+                rec["status"] = "failed"
+                rec["problems"].append("stuck")
+                return
+            rec["status"] = "put back"
+            rec["problems"].append("changed")
+        else:
+            _in_time(ctx, len(agents) * _BOOT)
+            rec["status"] = "not moved"
+        rec["problems"] += _load(ctx, agents)
+    finally:
+        os.close(qfd)
+    _discard(folder)
+
+
+def recover(ctx: HostContext) -> List[dict]:
+    """A run that was killed halfway: what had been moved is checked and closed, or put back; agents that had only been
+    unloaded are loaded again. Everything that happened is an action of the report."""
+    out = []
     for folder, meta in _metas(ctx):
         if meta.get("status") != "moving":
             continue
+        rec = {"id": meta["id"], "path": meta["path"] if isinstance(meta.get("path"), str) else "", "reason": "", "problems": [],
+               "status": "quarantined", "where": folder}
+        log: Optional[ActionLog] = None
         try:
-            log: Optional[ActionLog] = ActionLog(ctx.actions_log)
-        except OSError:
-            return
-        rec = {"id": meta["id"], "path": meta.get("path"), "problems": [], "status": "quarantined", "where": folder}
-        try:
-            if os.path.lexists(os.path.join(folder, _ITEM)):
-                qfd = _open_dir(folder)
-                try:
-                    os.chmod(_ITEM, 0, dir_fd=qfd, follow_symlinks=False)
-                    meta["status"] = "quarantined"
-                    _write_meta(qfd, meta)
-                finally:
-                    os.close(qfd)
-            else:
-                rec["status"] = "not moved"
-                agents = meta.get("agents")
-                rec["problems"] = _load(ctx, agents if isinstance(agents, list) else [])
-                _discard(folder)
-        except OSError:
-            rec["problems"].append("error")
-        _finish(ctx, log, "recover", rec)
-        log.close()
+            log = ActionLog(ctx.actions_log)
+            _recover(ctx, folder, meta, rec)
+        except Refused as e:
+            rec["status"], rec["problems"] = "failed", [e.code]
+        except Exception:  # noqa: BLE001
+            rec["status"], rec["problems"] = "failed", ["log" if log is None else "error"]
+        if log is None:
+            out.append(_record(ctx, "recover", rec))
+        else:
+            out.append(_finish(ctx, log, "recover", rec))
+            log.close()
+    return out
 
 
 def _metas(ctx: HostContext) -> List[Tuple[str, dict]]:
@@ -448,7 +546,7 @@ def _metas(ctx: HostContext) -> List[Tuple[str, dict]]:
 
 def listing(ctx: HostContext) -> List[Dict[str, object]]:
     """What can be put back, a move interrupted halfway included."""
-    return [{"id": m["id"], "path": m.get("path"), "status": m.get("status"), "time": m.get("time")} for d, m in _metas(ctx)
+    return [{"id": m["id"], "path": m.get("path"), "status": m.get("status"), "time": m.get("time"), "kind": m.get("kind"), "where": d} for d, m in _metas(ctx)
             if m.get("status") in _IN and os.path.lexists(os.path.join(d, _ITEM))]
 
 
@@ -460,7 +558,7 @@ def _load(ctx: HostContext, agents: List[dict]) -> List[str]:
         plist = a.get("plist")
         folders = (ctx.user("Library/LaunchAgents"), ctx.sys("/Library/LaunchAgents"))
         ok = isinstance(plist, str) and os.path.normpath(plist) == plist and os.path.dirname(plist) in folders and os.path.isfile(plist)
-        if not ok or ctx.run([LAUNCHCTL, "bootstrap", "gui/%d" % ctx.uid, plist], timeout=60).returncode != 0:
+        if not ok or ctx.run([LAUNCHCTL, "bootstrap", "gui/%d" % ctx.uid, plist], timeout=_BOOT).returncode != 0:
             problems.append("bootstrap")
     return problems
 
@@ -470,9 +568,10 @@ def _restore(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
         raise Refused("root")
     path = _allowed_path(ctx, meta.get("path"))
     rec["path"] = path
-    mode = meta.get("mode")
-    if not isinstance(mode, int) or isinstance(mode, bool) or not 0 <= mode <= 0o7777:
+    mode = _mode(meta)
+    if mode is None:
         raise Refused("unknown_id")
+    stuck = meta.get("status") == "stuck"  # another file, moved by mistake: it goes back as it is
     parent, name = os.path.split(path)
     try:
         pfd = _open_dir(parent)
@@ -490,9 +589,11 @@ def _restore(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
         qfd = _open_dir(folder)
         info = os.stat(_ITEM, dir_fd=qfd, follow_symlinks=False)
         is_file = meta.get("kind") == "file"
-        if info.st_ino != meta.get("ino") or not (st.S_ISREG if is_file else st.S_ISDIR)(info.st_mode):
+        if stuck:
+            pass
+        elif info.st_ino != meta.get("ino") or not (st.S_ISREG if is_file else st.S_ISDIR)(info.st_mode):
             raise Refused("changed")
-        if is_file:
+        elif is_file:
             os.chmod(_ITEM, 0o500, dir_fd=qfd, follow_symlinks=False)
             opened = True
             fd = open_regular(_ITEM, HASH_MAX, dir_fd=qfd)
@@ -506,9 +607,10 @@ def _restore(ctx: HostContext, folder: str, meta: dict, rec: dict) -> None:
             opened = True
             if _tree(os.path.join(folder, _ITEM)) != meta["tree"]:
                 raise Refused("changed")
-        # Only the ordinary permissions: special bits (setuid) are not given back.
-        os.chmod(_ITEM, mode & 0o777, dir_fd=qfd, follow_symlinks=False)
-        opened = True
+        if not stuck:
+            # Only the ordinary permissions: special bits (setuid) are not given back.
+            os.chmod(_ITEM, mode & 0o777, dir_fd=qfd, follow_symlinks=False)
+            opened = True
         try:
             _rename(qfd, _ITEM, pfd, name)
         except OSError as e:
@@ -543,9 +645,11 @@ def restore(ctx: HostContext, eid: object) -> dict:
         if found is None:
             raise Refused("unknown_id")
         folder, meta = found
+        stuck = meta.get("status") == "stuck"
         _restore(ctx, folder, meta, rec)
-        identity = meta.get("sha256") or "%s@%s" % (meta.get("package"), meta.get("version"))
-        ctx.store.add_restored(rec["path"], identity, iso(ctx.now))
+        if not stuck:
+            identity = meta.get("sha256") or "%s@%s" % (meta.get("package"), meta.get("version"))
+            ctx.store.add_restored(rec["path"], identity, iso(ctx.now))
         agents = meta.get("agents")
         rec["problems"] += _load(ctx, agents if isinstance(agents, list) else [])
     except Refused as e:

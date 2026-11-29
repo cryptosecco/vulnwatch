@@ -12,6 +12,7 @@ from ..sources import malhash, osv
 from ..store import Store
 from . import agents, autostart, baseline, deep as deep_mod, defenses, limits, malware, processes, quarantine, shell, spyware
 from .context import HostContext
+from .fs import under
 from .model import CheckResult, HostSummary, Target
 from .report import notification_text, prune, write_report
 
@@ -80,10 +81,12 @@ def run_host(ctx: HostContext, report_dir: str, deep: bool, dev: bool = False, n
 
     def report(state: str) -> HostSummary:
         d = baseline.diff(results, base_date, base)
+        held = _held(ctx)
+        gone = [e for e in d.gone if not any(_in_quarantine(e.path, x) for x in held)]
         doc = baseline.to_base(d.entries, dict(d.kept, **_first_seen(d)), date)
-        s = HostSummary(date, base_date is None, results, d.entries, d.status, d.gone, ctx.store.ignores(), malhash.status(ctx.store), on,
+        s = HostSummary(date, base_date is None, results, d.entries, d.status, gone, ctx.store.ignores(), malhash.status(ctx.store), on,
                         actions, state, base_date, [e for e in map(baseline.from_dict, d.kept.values()) if e is not None], base_used,
-                        ctx.store.base_sha256(doc), tuple(list_errors))
+                        ctx.store.base_sha256(doc), tuple(list_errors), held)
         # The report first: news that nobody could read must still be news tomorrow.
         write_report(s, report_dir)
         ctx.store.save_host_base(date, doc)
@@ -91,7 +94,10 @@ def run_host(ctx: HostContext, report_dir: str, deep: bool, dev: bool = False, n
         return s
 
     if on:
-        quarantine.recover(ctx)
+        try:
+            actions += quarantine.recover(ctx)
+        except Exception:  # noqa: BLE001 - the report must come out
+            actions.append({"time": ctx.now.isoformat(), "action": "recover", "id": "", "path": "", "status": "failed", "problems": ["error"]})
         actions += quarantine.run(ctx, targets)
     s = report("running" if deep else "no")
     if deep:
@@ -107,6 +113,21 @@ def run_host(ctx: HostContext, report_dir: str, deep: bool, dev: bool = False, n
     if text and notify is not None:
         notify(text)
     return 0, s
+
+
+def _held(ctx: HostContext) -> List[dict]:
+    try:
+        return quarantine.listing(ctx)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _in_quarantine(path: str, item: dict) -> bool:
+    """What was moved to quarantine is there: it is not gone."""
+    where = item["path"]
+    if not path or not isinstance(where, str):
+        return False
+    return path == where or (item.get("kind") == "package" and "node_modules" in os.path.dirname(where).split("/") and under(path, where))
 
 
 def _first_seen(d: baseline.Diff) -> dict:

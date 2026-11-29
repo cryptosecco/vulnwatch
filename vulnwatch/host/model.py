@@ -169,3 +169,4 @@ class HostSummary:
     base_used: str = ""
     base_saved: str = ""
     errors: Tuple[str, ...] = ()                 # of the downloads
+    quarantined: List[dict] = field(default_factory=list)  # what is in quarantine now

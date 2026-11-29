@@ -200,6 +200,7 @@ PROBLEMS: Dict[str, Tuple[str, str]] = {
     "other_volume": ("on another volume: vulnwatch moves, it never copies", "su un altro volume: vulnwatch sposta, non copia mai"),
     "restored_by_owner": ("you put it back: it is not moved again", "l'hai rimesso tu: non viene più spostato"),
     "too_many": ("more than ten in a day: check the list before moving anything", "più di dieci in un giorno: controlla la lista prima di spostare"),
+    "no_time": ("not enough time left to finish it safely: the next run will", "non resta tempo per finirlo con sicurezza: lo farà il prossimo giro"),
     "root": ("running as root", "in esecuzione come root"),
     "path": ("the path is not acceptable", "percorso non accettabile"),
     "not_a_package": ("not inside node_modules", "non è dentro node_modules"),
