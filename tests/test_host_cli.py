@@ -242,6 +242,8 @@ class HostCommandTest(CliCase):
         self.assertEqual(code, 0)
         self.assertTrue(os.path.exists(p))
         self.assertTrue(self.files(state=dev.state_dir))
+        self.main("host")  # control: not in development, the same file is moved
+        self.assertFalse(os.path.exists(p))
 
     def test_deep_flag(self):
         self.h.put("home/.local/bin/tool", "#!/bin/sh\n", 0o755)
@@ -378,6 +380,8 @@ class RunTest(CliCase):
         self.assertEqual([a for a, _ in self.spawned], [["host", "--worker", "--dev"]])
         self.assertTrue(self.files(state=dev.state_dir))
         self.assertTrue(os.path.exists(p))
+        self.main("run")  # control
+        self.assertFalse(os.path.exists(p))
 
     def test_daily_run_already_in_progress_starts_no_host_check(self):
         with RunLock(os.path.join(self.state, "run.lock")):

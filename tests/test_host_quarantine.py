@@ -736,7 +736,7 @@ class PackageTest(QuarantineCase):
         d = self.package()
         self.run_one(d)
         item = os.path.join(self.quarantined()[0], "item")
-        for spoil in (lambda: self.write(item, "lib/index.js", "changed"), lambda: self.write(item, "new.js", "x"),
+        for spoil in (lambda: self.write(item, "lib/index.js", "changed"), lambda: self.write(item, "lib/index.js", "y"), lambda: self.write(item, "new.js", "x"),
                       lambda: os.remove(os.path.join(item, "lib", "index.js")), lambda: os.symlink("/x", os.path.join(item, "l"))):
             os.chmod(item, 0o700)
             spoil()
@@ -749,6 +749,22 @@ class PackageTest(QuarantineCase):
                     os.remove(os.path.join(item, n))
             self.write(item, "lib/index.js", "x")
             os.chmod(item, 0)
+        self.assertEqual(q.restore(self.ctx, EID)["status"], "restored")
+
+    def test_link_changed_in_quarantine(self):
+        d = self.package()
+        os.symlink("lib/index.js", os.path.join(d, "l"))
+        self.run_one(d)
+        item = os.path.join(self.quarantined()[0], "item")
+        os.chmod(item, 0o700)
+        os.remove(os.path.join(item, "l"))
+        os.symlink("lib/other.js", os.path.join(item, "l"))  # as long as the first
+        os.chmod(item, 0)
+        self.assertEqual(q.restore(self.ctx, EID)["problems"], ["changed"])
+        os.chmod(item, 0o700)
+        os.remove(os.path.join(item, "l"))
+        os.symlink("lib/index.js", os.path.join(item, "l"))
+        os.chmod(item, 0)
         self.assertEqual(q.restore(self.ctx, EID)["status"], "restored")
 
     def write(self, item, rel, text):

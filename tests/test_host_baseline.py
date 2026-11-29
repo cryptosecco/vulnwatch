@@ -1,8 +1,11 @@
 import os
 import tempfile
+import time
 import unittest
 
 from tests.host_helpers import FakeHost
+from vulnwatch.host import common
+from vulnwatch.host.fs import ReadError
 from vulnwatch.host.baseline import diff, from_dict, to_base
 from vulnwatch.host.model import CheckResult, HostEntry
 from vulnwatch.store import Store
@@ -84,6 +87,35 @@ class DiffTest(unittest.TestCase):
     def test_damaged_base_is_ignored_entry_by_entry(self):
         base = self.base(e("a")) + [5, {}, {"kind": 1}, None]
         self.assertEqual(self.statuses(diff([res(e("a"))], "d", base)), {"a": "same"})
+
+
+class GuardedTest(unittest.TestCase):
+    """One broken file: what was known about it, and about what is under it, stays in the baseline."""
+
+    def test_what_a_broken_file_had_is_kept(self):
+        def broken():
+            raise TypeError("x")
+        r = CheckResult("agents")
+        self.assertIsNone(common.guarded(r, "hook", "/h/bad", broken))
+        d = diff([r], "2026-11-02", to_base([e("a", path="/h/bad"), e("b", path="/h/bad/under"), e("c", path="/h/badly"), e("d", path="/h/other")], {}, "2026-11-02"))
+        self.assertEqual({x.key for x in d.gone}, {"c", "d"})
+        self.assertEqual(len(d.kept), 2)
+
+    def test_so_is_a_slow_one_and_an_unreadable_one(self):
+        def denied():
+            raise ReadError("denied")
+        for fn, args in ((time.sleep, (5,)), (denied, ())):
+            r = CheckResult("agents")
+            common.guarded(r, "hook", "/h/bad", fn, *args, seconds=0.05)
+            d = diff([r], "2026-11-02", to_base([e("a", path="/h/bad")], {}, "2026-11-02"))
+            self.assertEqual((d.gone, len(d.kept)), ([], 1))
+
+    def test_a_missing_one_is_gone(self):
+        def missing():
+            raise ReadError("missing")
+        r = CheckResult("agents")
+        common.guarded(r, "hook", "/h/bad", missing)
+        self.assertEqual(len(diff([r], "2026-11-02", to_base([e("a", path="/h/bad")], {}, "2026-11-02")).gone), 1)
 
 
 class StateNumbersTest(unittest.TestCase):

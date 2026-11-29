@@ -162,6 +162,8 @@ class Scenario(unittest.TestCase):
         self.assertEqual(s.actions, [])
         self.assertFalse(os.path.exists(os.path.join(self.h.cfg.state_dir, "quarantine")))
         self.assertIn("quarantine is off", self.markdown(s))
+        self.quarantine_on()  # control: the same Mac, the day after, with quarantine on
+        self.assertEqual([(a["path"], a["status"]) for a in self.go(days=1).actions], [(self.paths["malware"], "quarantined")])
 
     def test_only_the_certain_case_is_moved_and_restore_puts_it_back(self):
         self.quarantine_on()
@@ -210,6 +212,7 @@ class Scenario(unittest.TestCase):
         s = self.go(dev=True)
         self.assertEqual(s.actions, [])
         self.assertTrue(os.path.isfile(self.paths["malware"]))
+        self.assertEqual([a["status"] for a in self.go(days=1).actions], ["quarantined"])  # control
 
     # the days after
     def test_second_day_shows_only_differences_but_serious_things_stay_visible(self):
