@@ -10,9 +10,9 @@ from unittest import mock
 
 from tests.helpers import NOW
 from tests.host_helpers import OLD, UID, FakeHost
-from vulnwatch.host import limits
+from vulnwatch.host import limits, report
 from vulnwatch.host import quarantine as q
-from vulnwatch.host.model import Target
+from vulnwatch.host.model import HostEntry, HostSummary, Target
 from vulnwatch.host.runner import run_host
 
 BAD = b"#!/bin/sh\necho harmless test file\n"
@@ -208,6 +208,16 @@ class SeenTest(RecoverCase):
         line = next(x for x in self.md(s).splitlines() if EID in x)
         self.assertIn("untrusted", line)
         self.assertIn("quarantine[].path", self.json(s)["untrusted_fields"])
+
+
+class SameNameTest(unittest.TestCase):
+    def test_a_recovered_move_is_not_the_outcome_of_a_new_match(self):
+        e = HostEntry("malware", "known_malware", "k", "critical", "evil", "/h/evil")
+        s = HostSummary("2026-11-03", False, [], [e], {e.id: "new"}, [], {}, [], True,
+                        [{"action": "recover", "id": e.id, "path": "/h/evil", "status": "quarantined", "problems": []}], "no")
+        part = report.render(s).split("## In quarantine")
+        self.assertNotIn("vulnwatch restore", part[0])
+        self.assertIn("checked and completed", part[1])
 
 
 class CheckedTest(RecoverCase):

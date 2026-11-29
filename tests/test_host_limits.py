@@ -177,6 +177,15 @@ class SuperviseTest(unittest.TestCase):
                 for pid in pids:
                     self.wait_gone(pid)
 
+    def test_the_parent_kills_it_even_if_it_does_not_look(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with tempfile.TemporaryDirectory() as d:
+                p, pids = self.parent(d, (self.WORKER % (REPO, d, d)).replace("limits.follow_parent()\n", ""))
+                p.send_signal(sig)
+                p.wait(timeout=20)
+                for pid in pids:
+                    self.wait_gone(pid)
+
     def test_a_signal_that_was_ignored_stays_ignored(self):
         # What nohup asks for.
         with tempfile.TemporaryDirectory() as d:

@@ -311,6 +311,15 @@ class MalhashTest(unittest.TestCase):
         self.assertTrue(self.sync().errors)
         self.assertEqual(self.eset()["count"], 20)
 
+    def test_it_does_not_outlive_the_version_it_was_for(self):
+        self.drop()
+        malhash.accept(self.store, "eset", 20)
+        self.sync()
+        for n, commit, refused in ((60, "d", False), (20, "e", True)):
+            self.w.files["eset"], self.w.commit["eset"] = {"camp_a/samples.sha256": lines(0, n)}, commit * 40
+            self.assertEqual(bool(self.sync().errors), refused, n)
+        self.assertEqual(self.eset()["count"], 60)
+
     def test_a_list_below_the_minimum_can_be_accepted_too(self):
         malhash.SOURCES = tuple(s._replace(min_hashes=50 if s.name == "eset" else 1) for s in malhash.SOURCES)
         self.drop()

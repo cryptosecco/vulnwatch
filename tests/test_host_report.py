@@ -273,6 +273,16 @@ class ErrorsTest(ReportCase):
         self.assertEqual([a["problems"] for a in s.actions], [["apple"]])
 
 
+class BrokenFileTest(ReportCase):
+    def test_a_check_with_a_broken_file_is_not_ok(self):
+        self.h.put("home/.zshrc", "true\n")
+        s = self.go()
+        self.assertEqual(self.doc(s)["checks"]["shell"], "ok")
+        with mock.patch.object(shell, "_startup_file", side_effect=TypeError):
+            s = self.go()
+        self.assertEqual(self.doc(s)["checks"]["shell"], "partial")
+
+
 class LocalDateTest(unittest.TestCase):
     """One date for everything: the local one, as for Sunday."""
 

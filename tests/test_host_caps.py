@@ -94,6 +94,13 @@ class HostileSettingsTest(Caps):
         self.assertIn(("medium", ("too_many_commands",)), {(x.severity, x.reasons) for x in s.entries if x.path == p})
         self.assertLess(os.path.getsize(os.path.join(self.reports(), "host-%s.json" % s.date)), 2_000_000)
 
+    def test_past_the_limit_commands_are_not_followed(self):
+        self.hooks("home/Code/r/.claude/settings.json", ["echo %d" % n for n in range(2000)])
+        calls = []
+        with mock.patch.object(agents._Agents, "command", lambda *a: calls.append(1)):
+            self.go()
+        self.assertEqual(len(calls), agents.MAX_COMMANDS)
+
     def test_many_servers(self):
         p = self.h.put("home/Code/r/.mcp.json", {"mcpServers": {"s%d" % n: {"command": "npx"} for n in range(5000)}})
         s = self.go()
@@ -198,7 +205,7 @@ class OldReportsTest(Caps):
         self.assertEqual([n for n in others if n not in left], [])
         self.assertEqual({n for n in names if n not in left}, {"host-%s.%s" % (day(n), x) for n in (91, 400) for x in ("md", "json")})
         self.assertTrue(os.path.exists(target))
-        self.assertIn("host-%s.md" % day(500), left)
+        self.assertTrue({"host-%s.md" % day(500), "host-%s.md" % day(600)} <= left)  # a folder and a link: not ours
 
     def test_the_latest_ones_stay_whatever_the_clock_says(self):
         d = self.reports()
