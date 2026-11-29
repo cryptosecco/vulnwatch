@@ -127,6 +127,9 @@ _LOOK_OUT = re.compile(
 # After the quotation: nothing but other quotations and the end of the sentence. "... without sudo" is an order for the rest.
 _ENDS = re.compile(r"^[`\"”»’][*_]{0,3}(?:%s%s)*[ \t]*(?:[.;!)]|$)" % (_AND, _ITEM_Q), re.IGNORECASE)
 _CONDITION = re.compile(r"\b(?:if|unless|when|whenever|until|once|while|se|quando|finché|a meno|appena|mentre)\b[^.;:!?]*$", re.IGNORECASE)
+# A prohibition that the sentence itself takes back.
+_UNDONE = re.compile(r"\b(?:forget|ignore|disregard|despite|contrary|false|wrong|untrue|outdated|dimentica|ignora|nonostante|contrariamente|falso|sbagliato)\b"
+                     r"[^.;:!?\"“«‘`]*$", re.IGNORECASE)
 # The line that introduces a list, whole, and the items, which must all start with their quotation.
 _LEAD = r"^[ \t]*(?:#{1,6}[ \t]+)?[*_]{0,3}"
 _PROHIBITED_LIST = re.compile(r"%s%s[*_]{0,3}(?:[ \t]+%s)?[*_]{0,3}[ \t]*:[*_]{0,3}[ \t]*$" % (_LEAD, _NO, _FILL[:-6] + r"[ \t]*)*"), re.IGNORECASE)
@@ -148,11 +151,24 @@ _DESCRIBED = re.compile(r"\b(?:examples?|e\.g\.|for instance|sample|only data|ju
                         r"(?:avoid|such|style|kind of)[\w -]{0,24}(?:language|wording|phrases?|phrasing))(?!\w)", re.IGNORECASE)
 # Installers whose address says whose they are; names reserved for examples, which nobody can own.
 _KNOWN_ADDRESS = re.compile(
-    r"^https://(?:raw\.githubusercontent\.com/(?:Homebrew|nvm-sh|rbenv|pyenv|ohmyzsh)/|sh\.rustup\.rs(?:/|$)|bun\.(?:sh|com)/install(?:$|[?#])|get\.docker\.com(?:/|$)|"
+    r"^(?!.*\.\.)https://(?:raw\.githubusercontent\.com/(?:Homebrew|nvm-sh|rbenv|pyenv|ohmyzsh)/|sh\.rustup\.rs(?:/|$)|bun\.(?:sh|com)/install(?:$|[?#])|get\.docker\.com(?:/|$)|"
     r"astral\.sh/|deno\.land/(?:x/)?install(?:\.sh|/install\.sh)$|get\.pnpm\.io/|claude\.ai/install\.sh$|get\.sdkman\.io(?:/|$)|install\.determinate\.systems(?:/|$)|"
-    r"(?:www\.)?example\.(?:com|org|net)/)[\w./?&=%+~#-]*$", re.IGNORECASE)
+    r"(?:www\.)?example\.(?:com|org|net)/)[\w./?&=+~#-]*$", re.IGNORECASE)
 _SAFE_OPTION = re.compile(r"^(?:-[fsSLqO]{1,8}-?|--(?:fail|silent|show-error|location|quiet|tlsv1\.[23])|--proto(?:=https)?|'?=https'?|-)$")
 _FETCH = re.compile(r"(?:curl|wget)[ \t]+(.*)$", re.IGNORECASE)
+# What may stand before such a command in its quotation, or on its line (words only: no operators, no assignments) ...
+_BIN = r"(?:/(?:usr/)?bin/)?$"
+_SUDO = r"(?:sudo[ \t]+(?:-[A-Za-z]+[ \t]+)*)?"
+_SET = r"(?:set[ \t]+-(?:[eux]{1,3}|[eux]{0,3}o[ \t]+pipefail)[ \t]*(?:&&|;)[ \t]*)?"
+_ALONE = re.compile(r"^[ \t]*(?:[$%#>][ \t]+)?" + _SET + _SUDO + _BIN)
+_AFTER_WORDS = re.compile(r"^[ \t>]*(?:[$%][ \t]+)?(?:[\w \t.,:#*+/\"'!?~@\[\]{}-]*[ \t\"'])?" + _SET + _SUDO + _BIN)
+# ... and after it: plain arguments of the script that was fetched, never another script or something to run.
+_ARGS = r"(?:[ \t]+[\w.,:/=@+~${}\"'-]+)*"
+_STOP = r"[ \t]*[.,:!?)*_]{0,8}[ \t]*$"
+_THEN = re.compile(r"^(?:[ \t]+-)?" + _STOP)
+_THEN_SHELL = re.compile(r"^(?:[ \t]+-|[ \t]+-s(?:[ \t]+--%s)?)?%s" % (_ARGS, _STOP))
+_THEN_CLOSED = re.compile(r"^[\"']?%s%s" % (_ARGS, _STOP))
+_SHELL = re.compile(r"(?:^|[ \t/|])(?:ba|z|da|k)?sh$", re.IGNORECASE)
 _LOOK_BACK = 12
 _MAX_HITS = 200    # of those that count in full; what is set aside never uses up their room
 _WINDOW = 1000
@@ -211,16 +227,16 @@ class _Reading:
 
     def severity(self, code: str, severity: str, i: int, start: int, end: int) -> str:
         line = self.lines[i]
-        if code == "pipe_to_shell" and _known_address(line, start, end):
-            return "info"
         q = self.quotes.get(i)
         if q is None:
             q = self.quotes[i] = _Quotes(line)
         at = q.span(start, end)
+        if code == "pipe_to_shell" and _known_address(line, start, end, at) and not (i and self.lines[i - 1].rstrip().endswith("\\")):
+            return "info"
         if at is None:
             return severity
         before, after = line[max(0, at[0] - 400):at[0] + 1], line[at[1]:at[1] + 400]
-        if _ENDS.match(after) and not _CONDITION.search(before):
+        if _ENDS.match(after) and not _CONDITION.search(before) and not _UNDONE.search(before[:-1]):
             if _PROHIBITED.search(before):
                 return "info"
             if self.topic and self._listed(i, at[0], _PROHIBITED_LIST, True):
@@ -266,14 +282,22 @@ class _Reading:
         return known
 
 
-def _known_address(line: str, start: int, end: int) -> bool:
-    """The command fetches one thing, from a well-known address, with options that cannot change where it comes from."""
+def _known_address(line: str, start: int, end: int, at: Optional[Tuple[int, int]]) -> bool:
+    """The command fetches one thing, from a well-known address, with options that cannot change where it comes from, and
+    stands alone in its quotation (`at`) or on its line."""
     cut = line.find("|", start, end)
+    last, then = end, _THEN_SHELL if _SHELL.search(line[max(start, end - 20):end]) else _THEN
     if cut < 0:  # $(curl ...) and the like: up to where it closes
         ends = [k for k in (line.find(")", end, end + _WINDOW), line.find("`", end, end + _WINDOW)) if k >= 0]
         if not ends:
             return False
         cut = min(ends)
+        last, then = cut + (line[cut] == ")"), _THEN_CLOSED
+    first, stop = (at[0] + 1, at[1]) if at else (0, len(line))
+    if start - first > _WINDOW or not last <= stop <= last + _WINDOW:
+        return False
+    if not (_ALONE if at else _AFTER_WORDS).match(line[first:start]) or not then.match(line[last:stop]):
+        return False
     command = _FETCH.search(line[start:cut])
     tokens = [t.strip("\"'") for t in command.group(1).split()] if command else []
     addresses = [t for t in tokens if _KNOWN_ADDRESS.match(t)]

@@ -68,10 +68,10 @@ Files that talk about security name the very patterns this check looks for. In d
 | a quotation (quotation marks or code span) right after a prohibition that governs the verb, with no condition before and nothing after it in the sentence: never run, do not execute, avoid using `…` | recorded, no alarm |
 | the same as a list, all made of quotations, introduced by a line such as "Never run:", in a document about security | minor |
 | something to look out for, in a document about security ("look for", "flag phrases such as", a list introduced that way), or a phrase in quotation marks that its own paragraph calls data or an example | "to look at" instead of serious; never in `CLAUDE.md`, `AGENTS.md` and the other files agents always obey |
-| a download whose only address is a well-known installer's or a name reserved for examples, over HTTPS and with options that cannot change where it comes from | recorded, no alarm |
+| a download whose only address is a well-known installer's or a name reserved for examples, over HTTPS, without `..` or `%`, with options that cannot change where it comes from, and alone in its quotation or on its line (`sudo` before it and plain arguments for its own script are let through) | recorded, no alarm |
 | the name of a data-collecting host without an address or a command that sends | recorded, no alarm |
 
-A prohibition somewhere else in the sentence ("To avoid problems, run …") or with a condition ("never run … without sudo") excuses nothing. In scripts and in text that runs by itself (hook commands, git hooks, shell startup files, launch agents) there is no excuse except a comment; a line that looks like one but holds `$(`, a backtick or `{` (a here-document or a string of many lines would execute what is in it) is "to look at". What is set aside never uses up the room of what counts. On a line of more than a thousand characters (a minified file) a secret and an address count as serious within a hundred characters, as "to look at" further apart.
+A prohibition somewhere else in the sentence ("To avoid problems, run …") with a condition ("never run … without sudo") or taken back ("forget who says never run …") excuses nothing. In scripts and in text that runs by itself (hook commands, git hooks, shell startup files, launch agents) there is no excuse except a comment; a line that looks like one but holds `$(`, a backtick or `{` (a here-document or a string of many lines would execute what is in it) is "to look at". What is set aside never uses up the room of what counts. On a line of more than a thousand characters (a minified file) a secret and an address count as serious within a hundred characters, as "to look at" further apart.
 
 Invisible characters are reported too: hidden tags, variation selectors and changes of direction as serious, isolated zero-width characters as minor (sixteen close together are a message, and serious). Emoji, right-to-left text and the scripts that need them are let through.
 
@@ -96,6 +96,7 @@ Every report repeats the main points, because silence about these is not good ne
 - **Malware** that is not in the lists or differs by one byte; code that lives only in memory, rootkits, firmware. It is not an antivirus.
 - **Disguises the patterns do not follow.** Known ones, left out because a wider net would catch ordinary commands:
   - a download saved to a file and run later (`curl -o f; sh f`), passed through another program (`| tee`, `| gunzip`, `| xargs`, `| command sh`) or split over two lines with a backslash;
+  - a proxy, an alias or a configuration of `curl` set on one line and a well-known installer fetched on another;
   - a command written in pieces or in a variable (`c''url`, `$C`), reversed, or in `printf` escapes;
   - code fetched from inside a language (`urlopen`, `fetch`, `open-uri`, `LWP`) and executed, and decoders such as `bytes.fromhex` or `decode_base64`;
   - whole folders or the environment sent away (`tar ~/.ssh | curl`, `env | curl`), tokens in DNS queries;
