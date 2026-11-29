@@ -153,6 +153,13 @@ class SlowFileTest(Caps):
         self.assertIn(("instructions", p, "time"), [u for r in s.results for u in r.unseen])
         self.assertIn(other, [x.path for x in s.entries if x.severity == "high"])
 
+    def test_the_history_of_every_project_is_not_redacted_for_nothing(self):
+        # ~/.claude.json may be 20 MB: only its servers are wanted, and they must not be lost to the clock.
+        self.h.put("home/.claude.json", {"mcpServers": {"s": {"command": "npx"}}, "projects": {"/p": {"history": [{"display": "key=value " * 20}] * 5000}}})
+        with mock.patch.object(agents, "_shape", side_effect=AssertionError):
+            s = self.go()
+        self.assertEqual([x.name for x in s.entries if x.kind == "mcp"], ["s"])
+
     def test_the_limit_of_the_check_is_not_taken_for_a_slow_file(self):
         for n in range(200):
             self.h.put("home/Code/r%d/CLAUDE.md" % n, "SLOW")

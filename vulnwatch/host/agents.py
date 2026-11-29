@@ -410,7 +410,7 @@ class _Agents:
         raw = read_text(real, _CLAUDE_JSON_MAX if mcp_only else _JSON_MAX)
         self.done[("config", real)] = None
         try:
-            doc, shape = limits.timed(limits.FILE, _understand, real, raw)
+            doc, shape = limits.timed(limits.FILE, _understand, real, raw, not mcp_only)
         except ValueError:
             # What it said yesterday is not gone: it cannot be read.
             self.unfollowed()
@@ -752,11 +752,12 @@ def _shape(o, key: str = ""):
     return o
 
 
-def _understand(path: str, raw: str) -> Tuple[object, str]:
+def _understand(path: str, raw: str, whole: bool = True) -> Tuple[object, str]:
+    """What a configuration says and, if the `whole` of it counts, its fingerprint."""
     if path.endswith(".toml"):
         return parse_toml(raw), fingerprint_text(raw)
     doc = loads(no_comments(raw))
-    return doc, digest(json.dumps(_shape(doc), sort_keys=True))
+    return doc, digest(json.dumps(_shape(doc), sort_keys=True)) if whole else ""
 
 
 _TOML_KEY = r"(?:\"[^\"]*\"|'[^']*'|[\w-]+)"
