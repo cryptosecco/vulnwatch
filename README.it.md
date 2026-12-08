@@ -90,6 +90,8 @@ Il report elenca anche ciò che non ha ancora una patch, le corrispondenze appro
 | [Record CVE](https://github.com/CVEProject/cvelistV5) | Intervalli ufficiali delle versioni colpite |
 | [OSV](https://osv.dev) (npm, PyPI) | Advisory dei pacchetti e pacchetti malevoli |
 
+Una fonte che cade per un momento (un timeout, una risposta troncata, un 429 o un 5xx) viene richiesta di nuovo, al massimo due volte e senza mettere fretta al suo host; se continua a cadere il giro resta incompleto, e il report lo dice.
+
 Le confronta con:
 - macOS e le app in `/Applications`;
 - formule e cask di Homebrew;

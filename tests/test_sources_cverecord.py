@@ -115,6 +115,21 @@ class DeltaTest(unittest.TestCase):
         f = Fetcher(FakeTransport({cverecord.DELTA_URL: Response(500, {}, b"")}), HOSTS, sleep=lambda x: None)
         self.assertTrue(cverecord.sync(f, s, NOW, limit=10).incomplete)
 
+    def test_a_change_log_cut_short_is_asked_again(self):
+        s = Store(os.path.join(tempfile.mkdtemp(), "s.db"))
+        whole = json_bytes([{"fetchTime": "2026-11-03T09:00:00.000Z", "new": []}])
+        t = FakeTransport({cverecord.DELTA_URL: [Response(200, {}, whole[:20]), Response(200, {}, whole)]})
+        stats = cverecord.sync(Fetcher(t, HOSTS, sleep=lambda x: None), s, NOW, limit=10)
+        self.assertEqual((stats.incomplete, stats.failed, stats.errors), (False, 0, []))
+        self.assertEqual(s.get_cursor("cverecord_delta"), "2026-11-03T09:00:00.000Z")
+
+    def test_a_change_log_that_stays_broken_is_still_a_failure(self):
+        s = Store(os.path.join(tempfile.mkdtemp(), "s.db"))
+        t = FakeTransport({cverecord.DELTA_URL: Response(200, {}, b'[{"fetchTime": ')})
+        stats = cverecord.sync(Fetcher(t, HOSTS, sleep=lambda x: None), s, NOW, limit=10)
+        self.assertTrue(stats.incomplete)
+        self.assertEqual((stats.failed, len(t.opened)), (1, 3))
+
 
 if __name__ == "__main__":
     unittest.main()

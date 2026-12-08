@@ -56,6 +56,8 @@ The `host` object controls [the check of this Mac](host.md). Every key in it is 
 | `log_dir` | path | `~/Library/Logs/vulnwatch` | Logs, the request log and `actions.jsonl`. |
 | `aliases_file` | path | `aliases.json` | Maps advisory vendor/product names to installed software (relative to the config folder). |
 
+**When a source fails for a moment.** A request that times out, is cut short, answers with something that is not JSON, or gets a 429 or a 5xx is made again, at most twice, after 2 and then 8 seconds (or what the server asks in `Retry-After`, up to a minute), and never sooner than `min_request_interval` and `host_intervals` allow. At most 12 such extra tries go to one host in a run, so a host that is down does not triple the run. Other answers (403, 404, a response over its size limit, a host that is not allowed) are not asked again. `brew update` is tried once more after 5 seconds. What still fails is reported as before: the source is incomplete, and the run is `partial`. Every try is in the request log.
+
 ## Exit codes of `vulnwatch run` and `vulnwatch host`
 
 | Code | Meaning |

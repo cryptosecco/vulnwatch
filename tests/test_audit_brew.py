@@ -223,5 +223,32 @@ class LastChangeTest(unittest.TestCase):
             last_change(f, "evil/repo", "Formula/a/aom.rb")
 
 
+class UpdateTest(unittest.TestCase):
+    """`brew update` downloads: one failure is tried once more, after a pause; two are a failure as before."""
+
+    def client(self, *codes):
+        left, self.calls, self.slept = list(codes), [], []
+
+        def run(argv, timeout, env=None):
+            self.calls.append(list(argv))
+            return cp("", left.pop(0))
+        return BrewClient(run, BREW, sleep=self.slept.append)
+
+    def test_it_passes_the_second_time(self):
+        self.client(1, 0).update()
+        self.assertEqual(self.calls, [[BREW, "update"]] * 2)
+        self.assertEqual(len(self.slept), 1)
+        self.assertGreater(self.slept[0], 0)
+
+    def test_no_second_time_when_the_first_is_fine(self):
+        self.client(0).update()
+        self.assertEqual((len(self.calls), self.slept), (1, []))
+
+    def test_twice_is_a_failure(self):
+        with self.assertRaises(ValueError):
+            self.client(1, 124).update()
+        self.assertEqual((len(self.calls), len(self.slept)), (2, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,12 @@
+import http.client
 import os
+import socket
+import ssl
 import tempfile
 import unittest
+import urllib.error
 
-from vulnwatch.net import FakeTransport, Fetcher, FetchError, Response
+from vulnwatch.net import FakeTransport, Fetcher, FetchError, Response, UrllibTransport
 
 A = "https://cve.now/a"
 B = "https://f9gkulwameaj0boi.public.blob.vercel-storage.com/b"
@@ -140,6 +144,152 @@ class FetcherTest(unittest.TestCase):
         with self.assertRaises(FetchError):
             f.download(A, dest, max_bytes=10)
         self.assertFalse(os.path.exists(dest))
+
+
+def down(msg="timed out"):
+    return FetchError(msg, transient=True)
+
+
+class Time:
+    """A clock that only the fetcher's own waits move."""
+
+    def __init__(self):
+        self.now, self.slept = 100.0, []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.now += s
+
+
+class RetryTest(unittest.TestCase):
+    def make(self, routes, **kw):
+        self.time = Time()
+        t = FakeTransport(routes)
+        return t, Fetcher(t, HOSTS, sleep=self.time.sleep, clock=self.time.clock, min_interval=0.0, **kw)
+
+    def test_a_timeout_is_tried_again(self):
+        t, f = self.make({A: [down(), ok()]})
+        self.assertEqual(f.get(A), b"ok")
+        self.assertEqual(f.request_log, [A, A])
+        self.assertEqual(self.time.slept, [2.0])
+
+    def test_server_errors_and_rate_limits_are_tried_again(self):
+        for status in (429, 500, 502, 503, 504):
+            t, f = self.make({A: [Response(status, {}, b""), ok()]})
+            self.assertEqual(f.get(A), b"ok", status)
+            self.assertEqual(len(t.opened), 2, status)
+
+    def test_other_statuses_are_not(self):
+        for status in (400, 401, 403, 404, 410):
+            t, f = self.make({A: [Response(status, {}, b""), ok()]})
+            with self.assertRaises(FetchError) as cm:
+                f.get(A)
+            self.assertEqual((cm.exception.status, len(t.opened), self.time.slept), (status, 1, []))
+
+    def test_what_will_not_pass_is_not_tried_again(self):
+        t, f = self.make({A: [FetchError("no"), ok()], A + "big": [ok(b"x" * 11), ok()], A + "r": redirect("https://evil.example/x")})
+        for url in (A, A + "big", A + "r", "https://evil.example/x", "http://cve.now/x"):
+            n = len(t.opened)
+            with self.assertRaises(FetchError):
+                f.get(url, max_bytes=10)
+            self.assertLessEqual(len(t.opened) - n, 1, url)
+        self.assertEqual(self.time.slept, [])
+
+    def test_it_gives_up_after_a_few_tries_each_after_a_longer_wait(self):
+        t, f = self.make({A: Response(503, {}, b"")})
+        with self.assertRaises(FetchError) as cm:
+            f.get(A)
+        self.assertEqual(cm.exception.status, 503)
+        self.assertTrue(cm.exception.transient)
+        self.assertEqual(f.request_log, [A] * 3)  # every try is in the log of the requests
+        self.assertEqual(len(self.time.slept), 2)
+        self.assertLess(self.time.slept[0], self.time.slept[1])
+        self.assertIn("3", str(cm.exception))
+
+    def test_the_number_of_tries_is_a_setting(self):
+        t, f = self.make({A: Response(503, {}, b"")}, retries=0)
+        with self.assertRaises(FetchError):
+            f.get(A)
+        self.assertEqual((len(t.opened), self.time.slept), (1, []))
+
+    def test_invalid_json_is_asked_again(self):
+        t, f = self.make({A: [ok(b'{"a": '), ok(b'{"a": 1}')]})
+        self.assertEqual(f.get_json(A), {"a": 1})
+        self.assertEqual(len(t.opened), 2)
+        t, f = self.make({A: ok(b'{"a": ')})
+        with self.assertRaises(FetchError):
+            f.get_json(A)
+        self.assertEqual(len(t.opened), 3)
+
+    def test_a_download_is_tried_again(self):
+        t, f = self.make({A: [down(), down(), ok(b"zipdata")]})
+        dest = os.path.join(tempfile.mkdtemp(), "x.zip")
+        self.assertEqual(f.download(A, dest, max_bytes=100), 7)
+        self.assertEqual(len(t.opened), 3)
+
+    def test_the_interval_of_the_host_still_holds(self):
+        # The wait before a new try is never shorter than what the host is owed, and the tries after it keep the pace.
+        t, f = self.make({A: [down(), down(), ok()], B: [down(), ok()]}, host_intervals={"cve.now": 5.0})
+        f.get(A)
+        self.assertEqual(self.time.slept, [2.0, 3.0, 8.0])
+        self.time.slept.clear()
+        f.get(B)
+        self.assertEqual(self.time.slept, [2.0])
+
+    def test_the_wait_the_server_asks_for_within_reason(self):
+        for asked, waited in (("7", 7.0), ("1", 2.0), ("86400", 60.0), ("soon", 2.0), ("-5", 2.0), ("nan", 2.0)):
+            t, f = self.make({A: [Response(429, {"retry-after": asked}, b""), ok()]})
+            f.get(A)
+            self.assertEqual(self.time.slept, [waited], asked)
+
+    def test_a_host_that_is_down_is_not_asked_three_times_for_everything(self):
+        urls = [A + str(n) for n in range(10)]
+        t, f = self.make(dict({u: down() for u in urls}, **{B: [down(), ok()]}), retry_budget=4)
+        for u in urls:
+            with self.assertRaises(FetchError):
+                f.get(u)
+        self.assertEqual(len(t.opened), 10 + 4)
+        self.assertEqual(f.get(B), b"ok")  # each host has its own
+
+    def test_real_failures_of_the_network_are_the_passing_kind(self):
+        class Resp:
+            headers = {}
+            status = 200
+
+            def __init__(self, error):
+                self.error = error
+
+            def read(self, n):
+                raise self.error
+
+            def close(self):
+                pass
+
+        class Opener:
+            def __init__(self, answer):
+                self.answer = answer
+
+            def open(self, req, timeout):
+                if isinstance(self.answer, Exception):
+                    raise self.answer
+                return self.answer
+
+        cut = http.client.IncompleteRead(b"half", 100)
+        cases = [(socket.timeout("timed out"), True), (urllib.error.URLError(socket.timeout("handshake timed out")), True),
+                 (ConnectionResetError("reset"), True), (Resp(cut), True), (Resp(socket.timeout("read timed out")), True),
+                 (urllib.error.URLError(ssl.SSLCertVerificationError("bad certificate")), False), (ValueError("bad url"), False)]
+        for answer, passing in cases:
+            tr = UrllibTransport()
+            tr._opener = Opener(answer)
+            dest = os.path.join(tempfile.mkdtemp(), "x")
+            for call in (lambda: tr.open(A, {}, 5, 100), lambda: tr.download(A, {}, 5, 100, dest)):
+                with self.assertRaises(FetchError) as cm:
+                    call()
+                self.assertEqual(cm.exception.transient, passing, repr(answer))
+            self.assertFalse(os.path.exists(dest))
 
 
 class DeadlineTest(unittest.TestCase):

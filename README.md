@@ -90,6 +90,8 @@ The report also lists what has no patch yet, approximate matches to verify, mali
 | [CVE records](https://github.com/CVEProject/cvelistV5) | Official affected-version ranges |
 | [OSV](https://osv.dev) (npm, PyPI) | Package advisories and malicious packages |
 
+A source that fails for a moment (a timeout, an answer cut short, a 429 or a 5xx) is asked again, at most twice and without hurrying its host; one that keeps failing leaves the run incomplete, and the report says so.
+
 It matches them against:
 - macOS itself and the apps in `/Applications`;
 - Homebrew formulae and casks;
