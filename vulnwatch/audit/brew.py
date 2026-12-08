@@ -57,7 +57,7 @@ def _candidate(cand: str, installed: str, fixed: str) -> Check:
                    "la versione offerta (%s) non corregge (%s)") % (clean_text(cand, 60), clean_text(fixed, 60)))
 
 
-def _dry_run(brew: BrewClient, name: str, cask: bool) -> Check:
+def _dry_run(brew: BrewClient, name: str, cask: bool, target_tap: Optional[str] = None) -> Check:
     try:
         dr = brew.dry_run(name, cask=cask)
     except ValueError as e:
@@ -67,7 +67,17 @@ def _dry_run(brew: BrewClient, name: str, cask: bool) -> Check:
         others = sorted(set(names + dr.installs) - {name})
         return Check("dry_run_only_target", "fail",
                      t("also touches: %s", "tocca anche: %s") % ", ".join(clean_text(n, 40) for n in others[:10]))
-    return Check("dry_run_only_target", "pass", "")
+    untrusted = {tap.lower() for tap in dr.untrusted_taps}
+    if target_tap and target_tap.lower() in untrusted:
+        return Check("dry_run_only_target", "fail",
+                     t("the target comes from an untrusted tap: %s",
+                       "il bersaglio viene da un tap non fidato: %s") % clean_text(target_tap, 60))
+    detail = ""
+    if dr.untrusted_taps:
+        detail = t("brew warns: untrusted taps are ignored: %s",
+                   "brew avvisa: tap non fidati ignorati: %s") % ", ".join(
+                       clean_text(tap, 60) for tap in dr.untrusted_taps[:10])
+    return Check("dry_run_only_target", "pass", detail)
 
 
 def _source_check(name: str, defined: bool, src: Optional[str], marker: str) -> Check:
@@ -110,7 +120,7 @@ def audit_formula(item: InventoryItem, fixed_version: str, brew: BrewClient, fet
                             "" if ok else t("no bottle for %s", "nessun bottle per %s") % clean_text(tag, 40)))
     except ValueError as e:
         checks.append(Check("bottle_available", "unknown", clean_text(str(e), 120)))
-    checks.append(_dry_run(brew, item.name, cask=False))
+    checks.append(_dry_run(brew, item.name, cask=False, target_tap=info.get("tap")))
     try:
         src = brew.keg_source(item.name, item.version) if (info.get("post_install_defined") or info.get("caveats")) else None
     except ValueError:
@@ -148,7 +158,7 @@ def audit_cask(item: InventoryItem, fixed_version: str, brew: BrewClient, fetche
         return _error(finding_id, "brew_info", ValueError(t("cask version missing", "versione del cask assente")))
     checks = [Check("tap_cask", "pass" if info.get("tap") == "homebrew/cask" else "fail", "")]
     checks.append(_candidate(cand, item.version, fixed_version))
-    checks.append(_dry_run(brew, item.name, cask=True))
+    checks.append(_dry_run(brew, item.name, cask=True, target_tap=info.get("tap")))
     keys = set()
     for a in info.get("artifacts") or []:
         if isinstance(a, dict):

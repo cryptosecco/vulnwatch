@@ -76,6 +76,9 @@ Il report elenca anche ciò che non ha ancora una patch, le corrispondenze appro
   - gli script di installazione e le nuove dipendenze;
   - la provenienza;
   - un cooldown di 48 ore.
+  - il dry-run tocca solo il bersaglio. Se brew avvisa che alcuni tap non sono
+    fidati, l'avviso è riportato con l'audit e non blocca; blocca solo se il
+    bersaglio stesso viene da uno di quei tap.
 
   Un controllo sconosciuto conta come fallito.
 - **Installazione blindata.** Il codice viene installato di root, in sola lettura, esattamente dal commit git che hai revisionato. Ogni run lo verifica con un manifest di hash.

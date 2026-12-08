@@ -86,6 +86,7 @@ These hold for every code path and are covered by tests (`tests/test_acceptance.
   - 48-hour cooldown.
 - **Homebrew:**
   - the dry run must touch only the target;
+  - a brew warning about untrusted taps is reported, not hidden; it blocks the upgrade only when the target comes from one of those taps;
   - `post_install` and caveats are reviewed;
   - a bottle exists for your architecture;
   - cooldown from the formula's commit history;
