@@ -37,7 +37,12 @@ def from_dict(d: object) -> Optional[HostEntry]:
                       twin=str(d.get("twin") or ""), ident=str(d.get("ident") or ""))
     except (KeyError, TypeError, ValueError):
         return None
-    return e if e.severity in SEVERITIES and e.later in SEVERITIES + ("",) and (not e.ident or _ID.match(e.ident)) else None
+    if e.severity not in SEVERITIES or e.later not in SEVERITIES + ("",) or (e.ident and not _ID.match(e.ident)):
+        return None
+    if e.kind == "hook" and not e.fingerprint:
+        # Written before the command of a hook was its fingerprint: it is what its key ends with.
+        e = dataclasses.replace(e, fingerprint=e.key.rpartition("|")[2])
+    return e
 
 
 def to_base(entries: Iterable[HostEntry], previous: Dict[str, dict], date: str) -> List[dict]:
@@ -70,6 +75,8 @@ def _not_looked_at(e: HostEntry, kinds: set, checks: set, places: set) -> bool:
 def _status(was: Optional[HostEntry], e: HostEntry) -> str:
     if was is None:
         return "new"
+    if was.key != e.key and not (e.twin and was.twin == e.twin and was.fingerprint == e.fingerprint):
+        return "changed"  # another one in its slot, whatever the fingerprints say: only one that moved as it was is the same
     return "changed" if was.fingerprint != e.fingerprint or SEVERITIES.index(e.severity) > SEVERITIES.index(was.severity) else "same"
 
 
@@ -96,9 +103,8 @@ def _replaced(e: HostEntry) -> tuple:
     return (e.slot,) if e.slot else ()
 
 
-def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict]) -> Diff:
-    entries = _unique(results)
-    own = {e.id for e in entries}
+def _old(base: List[dict], own: set) -> Dict[str, Tuple[HostEntry, dict]]:
+    """The entries of a base by id. `own`: the ids that today's entries have by their own keys."""
     old: Dict[str, Tuple[HostEntry, dict]] = {}
     for d in base:
         e = from_dict(d)
@@ -108,6 +114,12 @@ def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict])
             e = dataclasses.replace(e, ident="")
             d = dict(d, id=e.id, ident="")
         old[e.id] = (e, d)
+    return old
+
+
+def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict]) -> Diff:
+    entries = _unique(results)
+    old = _old(base, {e.id for e in entries})
     kinds = set().union(*(r.blind_kinds for r in results)) if results else set()
     if not any(r.check == "deep" and r.error is None for r in results):
         kinds |= set(WEEKLY)
@@ -117,17 +129,15 @@ def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict])
     # Yesterday's entry of each of today's: the one with its key, whatever id that one has kept.
     by_key = {entry_id(e.kind, e.key): i for i, (e, _) in old.items()}
     was: Dict[str, str] = {e.id: by_key[e.id] for e in entries if e.id in by_key}
-    taken, replaced = set(was.values()), set()
+    taken = set(was.values())
     left = [e for i, (e, _) in old.items() if i not in taken and not _not_looked_at(e, kinds, checks, places)]
     for rule in (_moved, _replaced):
         fresh = [e for e in entries if e.id not in was]
         for e, before in _pairs(fresh, [x for x in left if x.id not in taken], rule):
             was[e.id] = before.id
             taken.add(before.id)
-            if rule is _replaced:
-                replaced.add(before.id)
     entries = [dataclasses.replace(e, ident=was[e.id]) if was.get(e.id, e.id) != e.id else e for e in entries]
-    status = {e.id: "changed" if e.id in replaced else _status(old[e.id][0] if e.id in old else None, e) for e in entries}
+    status = {e.id: _status(old[e.id][0] if e.id in old else None, e) for e in entries}
     gone, kept = [], {}
     for i, (e, d) in old.items():
         if i in status:
@@ -163,21 +173,25 @@ def shown(entries: Iterable[HostEntry], status: Dict[str, str], settled: bool, i
 
 
 def still_ignored(entries: Iterable[HostEntry], ignores: Dict[str, Tuple[str, str, str]]) -> Dict[str, str]:
-    """Entry id -> reason, of what is as it was when the owner ignored it: the same content, and not worse."""
+    """Entry id -> reason, of what is as it was when the owner ignored it: the same content, and not worse.
+
+    A hook ignored before its command was its fingerprint was ignored with none: that choice holds only while the hook
+    has the id of its own key, which the command is part of. For one that took the id of another it proves nothing."""
     out = {}
     for e in entries:
         fp, severity, reason = ignores.get(e.id, ("", "", ""))
-        if severity in SEVERITIES and fp == e.fingerprint and SEVERITIES.index(e.severity) <= SEVERITIES.index(severity):
+        as_it_was = fp == e.fingerprint or (not fp and e.kind == "hook" and not e.ident)
+        if severity in SEVERITIES and as_it_was and SEVERITIES.index(e.severity) <= SEVERITIES.index(severity):
             out[e.id] = reason
     return out
 
 
-def covered(entry_id: str, base: List[dict], before: List[dict], settled: bool, ignores: Dict[str, Tuple[str, str, str]]) -> List[HostEntry]:
+def covered(shown_id: str, base: List[dict], before: List[dict], settled: bool, ignores: Dict[str, Tuple[str, str, str]]) -> List[HostEntry]:
     """What the report of this base showed as one entry, as it was found: all that ignoring that entry ignores."""
-    was = {e.id: e for e in map(from_dict, before) if e is not None}
     now = {e.id: e for e in map(from_dict, base) if e is not None}
+    was = {i: e for i, (e, _) in _old(before, {entry_id(e.kind, e.key) for e in now.values()}).items()}
     status = {i: _status(was.get(i), e) for i, e in now.items()}
     for es in _grouped(now.values(), status, settled, still_ignored(now.values(), ignores)):
-        if any(e.id == entry_id for e in es):
+        if any(e.id == shown_id for e in es):
             return [now[e.id] for e in es]
     return []

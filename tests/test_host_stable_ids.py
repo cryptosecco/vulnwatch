@@ -8,7 +8,7 @@ import unittest
 
 from tests.host_helpers import FakeHost
 from vulnwatch.host import agents
-from vulnwatch.host.baseline import diff, from_dict, still_ignored, to_base
+from vulnwatch.host.baseline import covered, diff, from_dict, still_ignored, to_base
 from vulnwatch.host.model import CheckResult, HostEntry
 
 OLD_ID = "11111111-2222-4333-8444-555555555555"
@@ -20,8 +20,9 @@ SETTINGS = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "afplay
             "mcpServers": {"files": {"command": "/usr/bin/true", "args": ["--serve"]}}}
 
 
-def hook(key, slot="", twin="", sev="info", path="/h/settings.json", fp=""):
-    return HostEntry("agents", "hook", key, sev, "Stop", path, fp, slot=slot, twin=twin)
+def hook(key, slot="", twin="", sev="info", path="/h/settings.json", fp=None):
+    """As the check writes it: the command, which its key ends with, is its fingerprint."""
+    return HostEntry("agents", "hook", key, sev, "Stop", path, key.rpartition("|")[2] if fp is None else fp, slot=slot, twin=twin)
 
 
 class PairingTest(unittest.TestCase):
@@ -130,13 +131,57 @@ class PairingTest(unittest.TestCase):
         was = hook("p/1/f|x", twin="p/<id>/f|x", path="/p/1/f", sev="medium")
         now = hook("p/2/f|x", twin="p/<id>/f|x", path="/p/2/f", sev="medium")
         d = self.day(to_base([was], {}, "2026-11-01"), now)
-        self.assertEqual(still_ignored(d.entries, {was.id: ("", "medium", "mine")}), {was.id: "mine"})
+        self.assertEqual(still_ignored(d.entries, {was.id: (was.fingerprint, "medium", "mine")}), {was.id: "mine"})
+
+    def test_an_ignored_hook_replaced_by_another_is_not_ignored(self):
+        was = hook("f|Stop|m|aaa", slot="f|Stop|m", sev="high")
+        now = hook("f|Stop|m|bbb", slot="f|Stop|m", sev="high")
+        base = to_base([was], {}, "2026-11-01")
+        for ignores in ({was.id: (was.fingerprint, "high", "mine")}, {was.id: ("", "high", "mine")}):  # as it is saved now, and as it was
+            self.assertEqual(still_ignored([was], ignores), {was.id: "mine"})
+            d = self.day(base, now)
+            for _ in range(3):
+                self.assertEqual([x.id for x in d.entries], [was.id])
+                self.assertEqual(still_ignored(d.entries, ignores), {})
+                d = self.day(to_base(d.entries, {}, "2026-11-02"), now)
+                self.assertEqual(list(d.status.values()), ["same"])
+
+    def test_a_base_written_without_the_command_gives_no_news(self):
+        """The day the fingerprint of a hook becomes its command: what was there is the same, and what moved has moved."""
+        here = hook("f|Stop|m|aaa", slot="f|Stop|m")
+        moved = hook("p/1/f|Stop|m|bbb", twin="p/<id>/f|Stop|m|bbb", path="/p/1/f")
+        base = [dict(x, fingerprint="") for x in to_base([here, moved], {}, "2026-11-01")]
+        d = self.day(base, here, hook("p/2/f|Stop|m|bbb", twin="p/<id>/f|Stop|m|bbb", path="/p/2/f"))
+        self.assertEqual({x.id: d.status[x.id] for x in d.entries}, {here.id: "same", moved.id: "same"})
+        self.assertEqual(d.gone, [])
+        d = self.day(base, hook("f|Stop|m|ccc", slot="f|Stop|m"))
+        self.assertEqual({x.id: d.status[x.id] for x in d.entries}, {here.id: "changed"})
+
+    def test_what_took_a_place_has_changed_for_the_one_who_ignores_too(self):
+        """`covered` is asked after the base is saved: it must say what the report said, that the one in the slot changed."""
+        was = dataclasses.replace(hook("f|Stop|m|aaa", slot="f|Stop|m"), group="g")
+        copy_ = dataclasses.replace(hook("other|Stop|m|bbb", slot="other|Stop|m", path="/other"), group="g")
+        before = to_base([was, copy_], {}, "2026-11-01")
+        d = self.day(before, dataclasses.replace(hook("f|Stop|m|bbb", slot="f|Stop|m"), group="g"), copy_)
+        self.assertEqual({x.id: d.status[x.id] for x in d.entries}, {was.id: "changed", copy_.id: "same"})
+        base = to_base(d.entries, {}, "2026-11-02")
+        self.assertEqual([x.id for x in covered(was.id, base, before, False, {})], [was.id])
+        self.assertEqual([x.id for x in covered(copy_.id, base, before, False, {})], [copy_.id])
+        # ... and when the one whose id it had is back, each is what the report said: one new, one the same
+        d = self.day(base, was, dataclasses.replace(hook("f|Stop|m|bbb", slot="f|Stop|m"), group="g"), copy_)
+        self.assertEqual(sorted(d.status.values()), ["new", "same", "same"])
+        again = to_base(d.entries, {}, "2026-11-03")
+        self.assertEqual([x.id for x in covered(was.id, again, base, False, {})], [was.id])
+        self.assertEqual(len(covered(copy_.id, again, base, False, {})), 2)
 
     def test_a_base_written_before_reads_as_it_did(self):
         doc = to_base([hook("f|Stop|m|aaa")], {}, "2026-11-01")
         for k in ("slot", "twin", "ident"):
             doc[0].pop(k, None)
         self.assertEqual(from_dict(doc[0]), hook("f|Stop|m|aaa"))
+        # ... and a hook of then, which had no fingerprint, has the command its key ends with
+        self.assertEqual(from_dict(dict(doc[0], fingerprint="")), hook("f|Stop|m|aaa"))
+        self.assertEqual(from_dict(dict(doc[0], fingerprint="", kind="mcp")).fingerprint, "")
         self.assertIsNone(from_dict(dict(doc[0], ident="not an id")))
 
 

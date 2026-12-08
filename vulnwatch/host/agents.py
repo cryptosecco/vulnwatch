@@ -312,9 +312,10 @@ class _Agents:
         name = event if _EVENT.match(event) else "?"
         # The command is part of the key, so that one more is one more and not all of them changed. Another one in the
         # place of this one, under the same event and matcher of the same file, is this one changed: the slot says so.
+        # It keeps the id of the one that went, so the command is the fingerprint too: what was ignored was that one.
         slot = "%s|%s|%s" % (self.ctx.show(path), name, digest(redact(matcher)))
         codes = tuple(dict.fromkeys(x for x, _ in reasons))
-        self.entry("hook", "%s|%s" % (slot, what), worst_of(s for _, s in reasons), name, path, "", codes, _line(raw, command),
+        self.entry("hook", "%s|%s" % (slot, what), worst_of(s for _, s in reasons), name, path, what, codes, _line(raw, command),
                    group=digest(name, redact(matcher), what, which, *codes), slot=slot)
 
     def hooks(self, path: str, raw: str, event: str, matcher: str, node) -> None:
