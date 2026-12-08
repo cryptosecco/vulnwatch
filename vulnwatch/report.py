@@ -128,7 +128,7 @@ def render_markdown(s: RunSummary, now: datetime) -> str:
                                    " %d malevoli · %d applicati · %d in ombra · %d da approvare · %d senza patch · "
                                    "%d da verificare (%d vulnerabilità in tutto).") % (
                   _items(by_lane.get("malicious", [])), len(s.applied), _items(shadow), _items(waiting),
-                  _items(by_lane.get("no_patch", [])), _items(approx), len(s.findings)), ""]
+                  _items(by_lane.get("no_patch", [])), _items(approx), len(s.findings) - len(by_lane.get("withdrawn", []))), ""]
 
     lines += _section("⚠️ " + t("Malicious packages", "Pacchetti malevoli"), _blocks(by_lane.get("malicious", []), s))
 
@@ -172,6 +172,16 @@ def render_markdown(s: RunSummary, now: datetime) -> str:
         body.append(t("- `%s` · %s %s — reason: %s", "- `%s` · %s %s — motivo: %s") % (f.id, _inert(f.canonical_id, 80), _inert(f.item.name, 120),
                                                     _inert(s.ignores.get(f.id, ""))))
     lines += _section(t("Ignored", "Ignorate"), body + ([""] if body else []))
+
+    withdrawn = by_lane.get("withdrawn", [])
+    if withdrawn:
+        body = [t("The source of these records of malicious packages has withdrawn them: they are not counted as malicious, and "
+                  "nothing is moved because of them.",
+                  "La fonte di questi avvisi di pacchetti malevoli li ha ritirati: non contano come malevoli, e niente viene "
+                  "spostato per causa loro."), ""]
+        body += ["- `%s` · %s · %s %s %s" % (f.id, _inert(f.canonical_id, 80), _kind(f.item.kind), _inert(f.item.name, 120),
+                                            clean_text(f.item.version, 60)) for f in withdrawn]
+        lines += _section(t("Withdrawn advisories", "Avvisi ritirati"), body + [""])
 
     body = ["- %s: %s" % (name, "✅ ok" if ok else "❌ " + t("failed", "fallita")) for name, ok in sorted(s.sources_ok.items())]
     body += ["- " + clean_text(e, 300) for e in s.errors[:50]]

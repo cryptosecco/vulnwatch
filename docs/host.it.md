@@ -152,7 +152,7 @@ Spenta di base. Per accenderla metti `"host": {"quarantine": true}` in `config/c
 
 **Solo due casi sono certi:**
 1. un file il cui SHA-256 è nella lista di ESET su questo Mac da almeno `cooldown_hours` (48), e che non è un programma per Windows (qui non farebbe nulla). L'attesa vale anche per i primi due giorni dopo il primo download delle liste;
-2. un pacchetto npm sul disco con nome **e** versione esatti elencati da un record MAL di OSV non ritirato, **e** che il lockfile di npm dice venire da `registry.npmjs.org`, col suo hash di integrità. Un record che copre «ogni versione» senza elencare la tua, un pacchetto di un altro registro, da un file o senza quella riga (pnpm, yarn, bun, quasi tutti i pacchetti globali) viene solo riferito: i pacchetti malevoli prendono spesso i nomi che le aziende usano per quelli privati.
+2. un pacchetto npm sul disco con nome **e** versione esatti elencati da un record MAL di OSV non ritirato, **e** che il lockfile di npm dice venire da `registry.npmjs.org`, col suo hash di integrità. Un record che copre «ogni versione» senza elencare la tua, un pacchetto di un altro registro, da un file o senza quella riga (pnpm, yarn, bun, quasi tutti i pacchetti globali) viene solo riferito: i pacchetti malevoli prendono spesso i nomi che le aziende usano per quelli privati. Un record che OSV ha ritirato qui non è malware affatto, né spostato né riferito come tale: il report delle vulnerabilità lo cita sotto «Avvisi ritirati». Uno salvato prima che vulnwatch registrasse quel segno viene riferito e mai spostato.
 
 **Cosa succede:**
 1. si apre `actions.jsonl`, e si scrive una riga prima di spostare qualsiasi cosa; se non si può, non si sposta niente;

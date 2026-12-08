@@ -45,8 +45,11 @@ class RunContext:
 
 
 def malicious_index(store: Store) -> Set[Tuple[str, str]]:
+    """(npm name, version) of what OSV calls malicious, for the audit before an upgrade. Not what it has withdrawn."""
     out = set()
     for adv in store.advisories("osv", id_prefix="MAL-"):
+        if adv.withdrawn is True:
+            continue
         for a in adv.affected:
             if (a.ecosystem or "").lower() == "npm" and a.package:
                 out.update((a.package, v) for v in a.versions)

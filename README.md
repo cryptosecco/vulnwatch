@@ -66,7 +66,7 @@ A macOS notification such as *"3 waiting for you · 0 applied · 0 malicious"*, 
 > [untrusted text] `OpenSSL: example advisory title`
 ```
 
-The report also lists what has no patch yet, approximate matches to verify, malicious packages, ignored entries and whether every source answered. It also shows what vulnwatch would have upgraded on its own while it is in shadow mode.
+The report also lists what has no patch yet, approximate matches to verify, malicious packages, ignored entries and whether every source answered. A record of a malicious package that OSV has withdrawn is only cited as withdrawn: it does not count as malicious, does not stop an upgrade and never leads to quarantine. It also shows what vulnwatch would have upgraded on its own while it is in shadow mode.
 
 ## Why you can trust it
 

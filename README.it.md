@@ -66,7 +66,7 @@ Una notifica di macOS come *"3 da approvare · 0 applicate · 0 malevoli"* e un 
 > [testo non fidato] `OpenSSL: titolo d'esempio`
 ```
 
-Il report elenca anche ciò che non ha ancora una patch, le corrispondenze approssimate da verificare, i pacchetti malevoli, le voci ignorate e se tutte le fonti hanno risposto. In modalità ombra mostra anche cosa vulnwatch avrebbe aggiornato da solo.
+Il report elenca anche ciò che non ha ancora una patch, le corrispondenze approssimate da verificare, i pacchetti malevoli, le voci ignorate e se tutte le fonti hanno risposto. Un avviso di pacchetto malevolo che OSV ha ritirato viene solo citato come ritirato: non conta come malevolo, non ferma un aggiornamento e non porta mai alla quarantena. In modalità ombra mostra anche cosa vulnwatch avrebbe aggiornato da solo.
 
 ## Perché fidarsi
 

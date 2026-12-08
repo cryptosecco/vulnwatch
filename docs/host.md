@@ -152,7 +152,7 @@ Off by default. To turn it on, set `"host": {"quarantine": true}` in `config/con
 
 **Only two cases are certain:**
 1. a file whose SHA-256 has been in the ESET list on this Mac for at least `cooldown_hours` (48), and that is not a Windows program (which would do nothing here). The wait also covers the first two days after the lists are first downloaded;
-2. an npm package on disk whose exact name **and** version are listed by a MAL record of OSV that is not withdrawn, **and** that npm's own lockfile says came from `registry.npmjs.org`, with its integrity hash. A record that covers "every version" without listing yours, a package from another registry, from a file or without that line (pnpm, yarn, bun, most global packages) is only reported: malicious packages often borrow the names that companies use for private ones.
+2. an npm package on disk whose exact name **and** version are listed by a MAL record of OSV that is not withdrawn, **and** that npm's own lockfile says came from `registry.npmjs.org`, with its integrity hash. A record that covers "every version" without listing yours, a package from another registry, from a file or without that line (pnpm, yarn, bun, most global packages) is only reported: malicious packages often borrow the names that companies use for private ones. A record that OSV has withdrawn is not malware here at all, neither moved nor reported as such: the vulnerability report cites it under "Withdrawn advisories". One stored before vulnwatch recorded that mark is reported and never moved.
 
 **What happens:**
 1. `actions.jsonl` is opened, and a line is written before anything moves; if it cannot be, nothing moves;

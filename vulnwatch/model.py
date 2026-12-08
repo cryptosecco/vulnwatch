@@ -66,6 +66,8 @@ class Finding:
     published: Optional[str]
     lane: str = "manual"
     reasons: Tuple[str, ...] = ()
+    # All that named it is a record of a malicious package that its source has withdrawn: cited, counted nowhere.
+    withdrawn: bool = False
 
 
 @dataclass
@@ -157,6 +159,7 @@ def finding_from_dict(d: dict) -> Finding:
         published=d.get("published"),
         lane=d.get("lane", "manual"),
         reasons=tuple(d.get("reasons", ())),
+        withdrawn=bool(d.get("withdrawn", False)),
     )
 
 

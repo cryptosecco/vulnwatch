@@ -80,7 +80,7 @@ These hold for every code path and are covered by tests (`tests/test_acceptance.
   - no new dependencies;
   - provenance not dropped;
   - `engines` compatible with the Node that runs it;
-  - not reported as malicious;
+  - not reported as malicious (a record its source has withdrawn does not count; one that does not say whether it was withdrawn does);
   - not deprecated;
   - same major version;
   - 48-hour cooldown.

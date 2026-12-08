@@ -20,6 +20,7 @@ REASONS: Dict[str, Tuple[str, str]] = {
     "fix_version_unknown": ("no known fixed version", "nessuna versione corretta nota"),
     "audit_red": ("audit red", "audit rosso"),
     "malicious_package": ("package reported as malicious", "pacchetto segnalato come malevolo"),
+    "advisory_withdrawn": ("advisory withdrawn by its source", "avviso ritirato dalla sua fonte"),
 }
 
 
@@ -33,6 +34,8 @@ def classify(f: Finding, hold: Sequence[str], ignores: Mapping[str, str]) -> Fin
         return dataclasses.replace(f, lane="ignored", reasons=())
     if f.malicious:
         return dataclasses.replace(f, lane="malicious", reasons=("malicious_package",))
+    if f.withdrawn:
+        return dataclasses.replace(f, lane="withdrawn", reasons=("advisory_withdrawn",))
     if f.match == "approximate":
         return dataclasses.replace(f, lane="manual", reasons=("approximate_match",))
     if f.fixed_version is None:
