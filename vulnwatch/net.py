@@ -24,7 +24,6 @@ _CHUNK = 1 << 20
 _DOWNLOAD_DEADLINE = 1800.0
 _BACKOFF = 4.0     # each wait before a new try is this many times the one before
 _MAX_WAIT = 60.0   # however long the server asks to wait
-_TRANSIENT = frozenset({429, 500, 502, 503, 504})
 
 
 class FetchError(Exception):
@@ -249,7 +248,7 @@ class Fetcher:
                 url = urljoin(url, loc)
                 continue
             if resp.status != 200:
-                raise FetchError(t("HTTP status %d", "stato HTTP %d") % resp.status, resp.status, resp.status in _TRANSIENT,
+                raise FetchError(t("HTTP status %d", "stato HTTP %d") % resp.status, resp.status, resp.status == 429 or 500 <= resp.status <= 599,
                                  _seconds(resp.headers.get("retry-after")))
             return resp
 

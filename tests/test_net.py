@@ -177,13 +177,13 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(self.time.slept, [2.0])
 
     def test_server_errors_and_rate_limits_are_tried_again(self):
-        for status in (429, 500, 502, 503, 504):
+        for status in (429, 500, 502, 503, 504, 520, 599):
             t, f = self.make({A: [Response(status, {}, b""), ok()]})
             self.assertEqual(f.get(A), b"ok", status)
             self.assertEqual(len(t.opened), 2, status)
 
     def test_other_statuses_are_not(self):
-        for status in (400, 401, 403, 404, 410):
+        for status in (400, 401, 403, 404, 410, 428, 430, 499, 600):
             t, f = self.make({A: [Response(status, {}, b""), ok()]})
             with self.assertRaises(FetchError) as cm:
                 f.get(A)

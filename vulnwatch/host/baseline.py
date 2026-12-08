@@ -117,12 +117,13 @@ def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict])
     # Yesterday's entry of each of today's: the one with its key, whatever id that one has kept.
     by_key = {entry_id(e.kind, e.key): i for i, (e, _) in old.items()}
     was: Dict[str, str] = {e.id: by_key[e.id] for e in entries if e.id in by_key}
-    replaced = set()
-    left = [e for i, (e, _) in old.items() if i not in was.values() and not _not_looked_at(e, kinds, checks, places)]
+    taken, replaced = set(was.values()), set()
+    left = [e for i, (e, _) in old.items() if i not in taken and not _not_looked_at(e, kinds, checks, places)]
     for rule in (_moved, _replaced):
         fresh = [e for e in entries if e.id not in was]
-        for e, before in _pairs(fresh, [x for x in left if x.id not in was.values()], rule):
+        for e, before in _pairs(fresh, [x for x in left if x.id not in taken], rule):
             was[e.id] = before.id
+            taken.add(before.id)
             if rule is _replaced:
                 replaced.add(before.id)
     entries = [dataclasses.replace(e, ident=was[e.id]) if was.get(e.id, e.id) != e.id else e for e in entries]
