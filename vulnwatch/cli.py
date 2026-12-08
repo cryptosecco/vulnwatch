@@ -29,7 +29,7 @@ from .sanitize import clean_text
 from .selfcheck import verify
 from .status import status_lines
 from .sources import iso, malhash
-from .store import AlreadyRunning, RunLock, Store
+from .store import AlreadyRunning, BaseUnreadable, RunLock, Store
 
 INSTALL_ROOT = "/usr/local/libexec/vulnwatch"
 PLIST = "/Library/LaunchAgents/local.vulnwatch.plist"
@@ -355,6 +355,14 @@ def main(argv: List[str], config_path: Optional[str] = None, notifier=None) -> i
         store = Store(os.path.join(cfg.state_dir, "state.db"))
         try:
             store.add_ignore(args.id, clean_text(args.reason, 300), iso(datetime.now(timezone.utc)))
+        except BaseUnreadable as e:
+            print(t("The baseline of the check of this Mac (%s) cannot be read, so there is no telling what entry %s covers. "
+                    "Nothing was ignored, and what you had ignored is as it was. Run `vulnwatch host` to write a new baseline, "
+                    "then ignore the entry again.",
+                    "La base del controllo di questo Mac (%s) non si legge, quindi non si può sapere cosa copre la voce %s. "
+                    "Non è stato ignorato niente, e ciò che avevi ignorato è com'era. Lancia `vulnwatch host` per scrivere una "
+                    "base nuova, poi ignora di nuovo la voce.") % (clean_text(str(e), 20), clean_text(args.id, 40)))
+            return 1
         finally:
             store.close()
         print(t("Entry %s ignored. It stays visible in the Ignored section of the report.",

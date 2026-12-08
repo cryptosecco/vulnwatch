@@ -41,6 +41,19 @@ CREATE TABLE IF NOT EXISTS host_ignored (entry_id TEXT PRIMARY KEY, ignore_id TE
 """
 
 
+class BaseUnreadable(ValueError):
+    """The baseline of the host check of this date is damaged."""
+
+
+def _base_doc(text: object) -> Optional[List[dict]]:
+    """A stored baseline, or None if it is not one."""
+    try:
+        doc = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    return doc if isinstance(doc, list) else None
+
+
 class Store:
     def __init__(self, path: str):
         # The check of this Mac runs in a process of its own: neither waits for the other for long, neither fails at once.
@@ -175,13 +188,18 @@ class Store:
 
     # ignores
     def add_ignore(self, fid: str, reason: str, created_at: str) -> None:
-        """An entry of the host check is ignored as the last check found it: those places, with that content."""
+        """An entry of the host check is ignored as the last check found it: those places, with that content.
+
+        If the last baseline cannot be read nobody knows what the entry covers: nothing is written (BaseUnreadable),
+        unless the id is of a vulnerability, which has nothing to do with it."""
         row = self._db.execute("SELECT date, doc FROM host_base ORDER BY rowid DESC LIMIT 1").fetchone()
         seen = []
         if row is not None:
+            doc = _base_doc(row[1])
+            if doc is None and self.find(fid) is None:
+                raise BaseUnreadable(row[0])
             before, old, _ = self.host_base(row[0])
-            doc = json.loads(row[1])
-            seen = baseline.covered(fid, doc if isinstance(doc, list) else [], old, before is None, self.host_ignores())
+            seen = baseline.covered(fid, doc or [], old, before is None, self.host_ignores())
         with self._db:
             self._db.execute("INSERT OR REPLACE INTO ignores (finding_id, reason, created_at) VALUES (?, ?, ?)", (fid, reason, created_at))
             self._db.executemany("INSERT OR REPLACE INTO host_ignored (entry_id, ignore_id, doc) VALUES (?, ?, ?)",
@@ -259,12 +277,15 @@ class Store:
 
     # baseline of the host check, one per day
     def host_base(self, before: str) -> Tuple[Optional[str], List[dict], str]:
-        """The newest baseline older than `before` (a second run on the same day compares with the same one) and its SHA-256."""
-        row = self._db.execute("SELECT date, doc FROM host_base WHERE date < ? ORDER BY date DESC LIMIT 1", (before,)).fetchone()
-        if row is None:
-            return None, [], ""
-        doc = json.loads(row[1])
-        return row[0], doc if isinstance(doc, list) else [], hashlib.sha256(row[1].encode("utf-8")).hexdigest()
+        """The newest baseline older than `before` (a second run on the same day compares with the same one) and its SHA-256.
+
+        One that cannot be read is passed over for the one before it: more looks new, nothing looks known. The report
+        gives the date and the SHA-256 of the one used."""
+        for date, text in self._db.execute("SELECT date, doc FROM host_base WHERE date < ? ORDER BY date DESC", (before,)).fetchall():
+            doc = _base_doc(text)
+            if doc is not None:
+                return date, doc, hashlib.sha256(text.encode("utf-8")).hexdigest()
+        return None, [], ""
 
     @staticmethod
     def base_sha256(entries: List[dict]) -> str:
