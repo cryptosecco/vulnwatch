@@ -1,15 +1,21 @@
-"""Yesterday's baseline: what is new, changed or gone today. What could not be read today is never called gone."""
+"""Yesterday's baseline: what is new, changed or gone today. What could not be read today is never called gone.
+
+A thing keeps its id when its key is the same. It also keeps it, from an entry of yesterday that is no longer there, when
+it is that one with other content in the same slot (changed), or that one, as it was, in a folder whose random name is
+all that is different (the same). One for one: what has no entry of yesterday to take the place of is new."""
 import dataclasses
 import os
+import re
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from .fs import under
-from .model import SEVERITIES, CheckResult, HostEntry
+from .model import SEVERITIES, CheckResult, HostEntry, entry_id
 
 # Only the Sunday check sees these: on the other days their absence means nothing.
 WEEKLY = ("executable", "app_signature")
 # Why nothing is known today about what is under a path.
+_ID = re.compile(r"^[0-9a-f]{12}$")
 _UNREAD = ("denied", "protected", "too_big", "cloud", "symlink", "not_regular", "malformed", "error", "depth", "limit", "secret", "time")
 
 
@@ -27,10 +33,11 @@ def from_dict(d: object) -> Optional[HostEntry]:
         e = HostEntry(check=str(d["check"]), kind=str(d["kind"]), key=str(d["key"]), severity=str(d["severity"]), name=str(d["name"]),
                       path=str(d["path"]), fingerprint=str(d["fingerprint"]), reasons=tuple(str(x) for x in d["reasons"]),
                       lines=tuple(int(x) for x in d["lines"]), detail=tuple((str(k), str(v)) for k, v in d["detail"]),
-                      group=str(d.get("group") or ""), later=str(d.get("later") or ""))
+                      group=str(d.get("group") or ""), later=str(d.get("later") or ""), slot=str(d.get("slot") or ""),
+                      twin=str(d.get("twin") or ""), ident=str(d.get("ident") or ""))
     except (KeyError, TypeError, ValueError):
         return None
-    return e if e.severity in SEVERITIES and e.later in SEVERITIES + ("",) else None
+    return e if e.severity in SEVERITIES and e.later in SEVERITIES + ("",) and (not e.ident or _ID.match(e.ident)) else None
 
 
 def to_base(entries: Iterable[HostEntry], previous: Dict[str, dict], date: str) -> List[dict]:
@@ -66,20 +73,60 @@ def _status(was: Optional[HostEntry], e: HostEntry) -> str:
     return "changed" if was.fingerprint != e.fingerprint or SEVERITIES.index(e.severity) > SEVERITIES.index(was.severity) else "same"
 
 
+def _pairs(fresh: List[HostEntry], left: List[HostEntry], same) -> List[Tuple[HostEntry, HostEntry]]:
+    """Each of today's unknown entries with one of yesterday's that is no longer there and is the `same` thing: one for
+    one, in order. An entry more than those that went stays new."""
+    waiting: Dict[tuple, List[HostEntry]] = {}
+    for was in sorted(left, key=lambda e: (e.path, e.key), reverse=True):
+        if same(was):
+            waiting.setdefault((was.kind,) + same(was), []).append(was)
+    out = []
+    for e in sorted(fresh, key=lambda e: (e.path, e.key)):
+        found = waiting.get((e.kind,) + same(e)) if same(e) else None
+        if found:
+            out.append((e, found.pop()))
+    return out
+
+
+def _moved(e: HostEntry) -> tuple:
+    return (e.twin, e.fingerprint) if e.twin else ()
+
+
+def _replaced(e: HostEntry) -> tuple:
+    return (e.slot,) if e.slot else ()
+
+
 def diff(results: List[CheckResult], base_date: Optional[str], base: List[dict]) -> Diff:
     entries = _unique(results)
+    own = {e.id for e in entries}
     old: Dict[str, Tuple[HostEntry, dict]] = {}
     for d in base:
         e = from_dict(d)
-        if e is not None:
-            old[e.id] = (e, d)
-    status = {e.id: _status(old[e.id][0] if e.id in old else None, e) for e in entries}
+        if e is None:
+            continue
+        if e.ident in own:  # the thing this id belongs to is back: each has its own again
+            e = dataclasses.replace(e, ident="")
+            d = dict(d, id=e.id, ident="")
+        old[e.id] = (e, d)
     kinds = set().union(*(r.blind_kinds for r in results)) if results else set()
     if not any(r.check == "deep" and r.error is None for r in results):
         kinds |= set(WEEKLY)
     checks = {r.check for r in results if r.error is not None or r.blind}
     places = {p for r in results for p in r.blind_paths}
     places |= {p for r in results for _, p, why in r.unseen if os.path.isabs(p) and why in _UNREAD}
+    # Yesterday's entry of each of today's: the one with its key, whatever id that one has kept.
+    by_key = {entry_id(e.kind, e.key): i for i, (e, _) in old.items()}
+    was: Dict[str, str] = {e.id: by_key[e.id] for e in entries if e.id in by_key}
+    replaced = set()
+    left = [e for i, (e, _) in old.items() if i not in was.values() and not _not_looked_at(e, kinds, checks, places)]
+    for rule in (_moved, _replaced):
+        fresh = [e for e in entries if e.id not in was]
+        for e, before in _pairs(fresh, [x for x in left if x.id not in was.values()], rule):
+            was[e.id] = before.id
+            if rule is _replaced:
+                replaced.add(before.id)
+    entries = [dataclasses.replace(e, ident=was[e.id]) if was.get(e.id, e.id) != e.id else e for e in entries]
+    status = {e.id: "changed" if e.id in replaced else _status(old[e.id][0] if e.id in old else None, e) for e in entries}
     gone, kept = [], {}
     for i, (e, d) in old.items():
         if i in status:

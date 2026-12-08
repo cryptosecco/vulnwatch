@@ -42,9 +42,11 @@ def text_hits(ctx: HostContext, r: CheckResult, check: str, path: str, text: str
         severity = worst_of(h.severity for h in hs)
         severity = _BUMP.get(severity, severity) if auto else severity
         later = _LATER.get(code, "")
-        r.entries.append(HostEntry(check, "text_pattern", "%s|%s" % (ctx.show(path), code), severity,
+        key = "%s|%s" % (ctx.show(path), code)
+        r.entries.append(HostEntry(check, "text_pattern", key, severity,
                                    os.path.basename(path), path, fingerprint(text, hs), (code,), tuple(h.line for h in hs)[:20],
-                                   group=digest(code, content), later=later if later and at_least(severity, later) else ""))
+                                   group=digest(code, content), later=later if later and at_least(severity, later) else "",
+                                   twin=ctx.twin(key, path)))
 
 
 class Runs:
@@ -90,8 +92,9 @@ class Runs:
         except Exception:  # noqa: BLE001
             self.r.unseen.append((kind, real, "error"))
             return [("unread_script", "medium")]
-        self.r.entries.append(HostEntry(self.check, kind, self.ctx.show(real), worst_of(s for _, s in reasons), os.path.basename(real),
-                                        real, fp, tuple(dict.fromkeys(x for x, _ in reasons))))
+        key = self.ctx.show(real)
+        self.r.entries.append(HostEntry(self.check, kind, key, worst_of(s for _, s in reasons), os.path.basename(real),
+                                        real, fp, tuple(dict.fromkeys(x for x, _ in reasons)), twin=self.ctx.twin(key, real)))
         if text is not None:
             try:
                 limits.timed(limits.FILE, text_hits, self.ctx, self.r, self.check, real, text, "script", True)

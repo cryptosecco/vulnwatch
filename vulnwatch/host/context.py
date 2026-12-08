@@ -91,6 +91,13 @@ class HostContext:
         parts = self.show(path).split("/")
         return "/".join("<v>" if _VERSION.match(p) else "<id>" if _OPAQUE.match(p) else p for p in parts)
 
+    def twin(self, key: str, path: str) -> str:
+        """A key that starts with its path, as it is under any other random name of the folders above (HostEntry.twin):
+        a tool that renews the folder of a profile gives it a new name, and what is in it is still what it was. Empty
+        when no name in the path is random."""
+        shown, stable = (self.show(path), self.stable(path)) if path else ("", "")
+        return stable + key[len(shown):] if stable != shown and key.startswith(shown) else ""
+
     def candidate(self, path: str, why: str) -> None:
         target = real_path(path)
         if not self.guard.blocked(target) and os.path.isfile(target):
