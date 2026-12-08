@@ -2,7 +2,10 @@
 
 A request that fails for a passing reason (a timeout, a connection cut, an answer cut short or not JSON, a 429, a 5xx)
 is made again a few times, each after a longer wait and never sooner than the pace of its host allows. What is still
-failing after that fails as it always did: the caller sees one error, and the source stays incomplete for the day."""
+failing after that fails as it always did: the caller sees one error, and the source stays incomplete for the day.
+
+New tries never multiply the time a slow host can take: an answer or a download that ran into its own time limit is not
+asked for again, and the failed tries and the waits of one host have a number and a time they cannot go over."""
 import http.client
 import json
 import math
@@ -54,7 +57,8 @@ def read_limited(resp, max_bytes: int, deadline: float, clock: Callable[[], floa
     parts, total = [], 0
     while True:
         if clock() > deadline:
-            raise FetchError(t("maximum read time exceeded", "tempo massimo di lettura superato"), transient=True)
+            # Not a passing failure: a new try would spend the whole time again on a server that trickles.
+            raise FetchError(t("maximum read time exceeded", "tempo massimo di lettura superato"))
         chunk = resp.read(min(_CHUNK, max_bytes + 1 - total))
         if not chunk:
             return b"".join(parts)
@@ -70,7 +74,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class UrllibTransport:
-    def __init__(self):
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
         ctx = ssl.create_default_context(cafile=CAFILE)
         self._opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect)
 
@@ -100,7 +105,7 @@ class UrllibTransport:
                 return Response(status, hdrs, b"")
             if self._too_big(hdrs, max_bytes):
                 raise FetchError(t("response over the limit of %d bytes", "risposta oltre il limite di %d byte") % max_bytes)
-            body = read_limited(resp, max_bytes, time.monotonic() + max(4 * timeout, 120.0))
+            body = read_limited(resp, max_bytes, self._clock() + max(4 * timeout, 120.0), self._clock)
             return Response(status, hdrs, body)
         except (OSError, http.client.HTTPException) as e:  # IncompleteRead: the answer was cut short
             raise FetchError(t("read error: %s", "errore di lettura: %s") % e, transient=True) from e
@@ -115,12 +120,12 @@ class UrllibTransport:
             if self._too_big(hdrs, max_bytes):
                 raise FetchError(t("download over the limit of %d bytes", "download oltre il limite di %d byte") % max_bytes)
             total = 0
-            deadline = time.monotonic() + _DOWNLOAD_DEADLINE
+            deadline = self._clock() + _DOWNLOAD_DEADLINE
             try:
                 with open(dest_path, "wb") as out:
                     while True:
-                        if time.monotonic() > deadline:
-                            raise FetchError(t("maximum download time exceeded", "tempo massimo di download superato"), transient=True)
+                        if self._clock() > deadline:  # as in read_limited: not a passing failure
+                            raise FetchError(t("maximum download time exceeded", "tempo massimo di download superato"))
                         chunk = resp.read(_CHUNK)
                         if not chunk:
                             break
@@ -194,12 +199,15 @@ class Fetcher:
     retry_wait: float = 2.0     # seconds before the first of them
     retry_budget: int = 12      # of them for one host, while this fetcher lives: a host that is down is not asked
     #                             three times for each of a thousand entries
+    retry_seconds: float = 600.0  # of failed tries and of waits for one host, after which it gets no more of them: a
+    #                             host that fails slowly cannot have three times the time of each request
 
     def __post_init__(self):
         self.allowed_hosts = frozenset(h.lower() for h in self.allowed_hosts)
         self.host_intervals = {h.lower(): float(s) for h, s in (self.host_intervals or {}).items()}
         self._last: Dict[str, float] = {}
         self._retried: Dict[str, int] = {}
+        self._spent: Dict[str, float] = {}
 
     def _validate(self, url: str) -> str:
         try:
@@ -257,18 +265,24 @@ class Fetcher:
         any other: validated, paced with its host and written in the log."""
         tries = 0
         while True:
+            began = self.clock()
             try:
                 return once()
             except FetchError as e:
                 host = (urlsplit(url).hostname or "").lower() if e.transient else ""
-                if not e.transient or tries >= self.retries or self._retried.get(host, 0) >= self.retry_budget:
+                if e.transient:
+                    self._spent[host] = self._spent.get(host, 0.0) + max(0.0, self.clock() - began)
+                if not e.transient or tries >= self.retries or self._retried.get(host, 0) >= self.retry_budget \
+                        or self._spent[host] >= self.retry_seconds:
                     if tries:
                         e.args = (t("%s (%d tries)", "%s (%d tentativi)") % (e, tries + 1),)
                     raise
                 self._retried[host] = self._retried.get(host, 0) + 1
                 wait = self.retry_wait * _BACKOFF ** tries
+                wait = min(max(wait, e.retry_after or 0.0), max(wait, _MAX_WAIT))
                 tries += 1
-                self.sleep(min(max(wait, e.retry_after or 0.0), max(wait, _MAX_WAIT)))
+                self._spent[host] += wait
+                self.sleep(wait)
 
     def get(self, url: str, max_bytes: Optional[int] = None, headers: Optional[Dict[str, str]] = None) -> bytes:
         return self._retrying(url, lambda: self._request(url, max_bytes or self.max_bytes, headers).body)

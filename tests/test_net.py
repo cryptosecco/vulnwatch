@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import urllib.error
 
-from vulnwatch.net import FakeTransport, Fetcher, FetchError, Response, UrllibTransport
+from vulnwatch.net import _DOWNLOAD_DEADLINE, FakeTransport, Fetcher, FetchError, Response, UrllibTransport
 
 A = "https://cve.now/a"
 B = "https://f9gkulwameaj0boi.public.blob.vercel-storage.com/b"
@@ -292,6 +292,105 @@ class RetryTest(unittest.TestCase):
             self.assertFalse(os.path.exists(dest))
 
 
+class Trickle:
+    """An answer that never ends, a byte at a time, each after `step` seconds of a clock of its own."""
+    headers, status = {}, 200
+
+    def __init__(self, step, cut_after=None):
+        self.now, self.step, self.cut_after, self.opened = 0.0, step, cut_after, 0
+
+    def open(self, req, timeout):
+        self.opened += 1
+        self.began = self.now
+        return self
+
+    def read(self, n):
+        self.now += self.step
+        if self.cut_after is not None and self.now - self.began > self.cut_after:
+            raise ConnectionResetError("reset")
+        return b"x"
+
+    def close(self):
+        pass
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+
+
+class TimeSpentTest(unittest.TestCase):
+    """New tries must not multiply the time a slow host can take: no real second passes here."""
+
+    def make(self, server, **kw):
+        tr = UrllibTransport(clock=server.clock)
+        tr._opener = server
+        self.dest = os.path.join(tempfile.mkdtemp(), "x")
+        return Fetcher(tr, HOSTS, sleep=server.sleep, clock=server.clock, min_interval=0.0, **kw)
+
+    def test_a_download_past_its_time_is_not_started_again(self):
+        server = Trickle(60.0)
+        f = self.make(server)
+        with self.assertRaises(FetchError) as cm:
+            f.download(A, self.dest, 10 ** 9)
+        self.assertFalse(cm.exception.transient)
+        self.assertEqual(server.opened, 1)
+        self.assertEqual(f.request_log, [A])
+        self.assertLessEqual(server.now, _DOWNLOAD_DEADLINE + 2 * 60.0)  # one time limit, not three
+        self.assertFalse(os.path.exists(self.dest))
+
+    def test_an_answer_past_its_time_is_not_asked_again(self):
+        for call in (lambda f: f.get(A), lambda f: f.get_json(A)):
+            server = Trickle(10.0)
+            f = self.make(server)
+            with self.assertRaises(FetchError) as cm:
+                call(f)
+            self.assertFalse(cm.exception.transient)
+            self.assertEqual(server.opened, 1)
+            self.assertLessEqual(server.now, 120.0 + 2 * 10.0)
+
+    def test_ten_answers_past_their_time_are_ten_requests(self):
+        server = Trickle(10.0)
+        f = self.make(server)
+        for n in range(10):
+            with self.assertRaises(FetchError):
+                f.get(A + str(n))
+        self.assertEqual(server.opened, 10)
+
+    def test_tries_cut_short_of_their_time_have_a_time_of_their_own(self):
+        """Cut a little before the time limit, every time: a passing failure, but the host has used up its extra time."""
+        server = Trickle(60.0, cut_after=_DOWNLOAD_DEADLINE - 300.0)
+        f = self.make(server)
+        with self.assertRaises(FetchError) as cm:
+            f.download(A, self.dest, 10 ** 9)
+        self.assertTrue(cm.exception.transient)
+        self.assertEqual(server.opened, 1)
+        with self.assertRaises(FetchError):
+            f.download(A + "2", self.dest, 10 ** 9)
+        self.assertEqual(server.opened, 2)  # ... and for the rest of the run each request to it is made once
+
+    def test_the_time_of_a_host_is_counted_over_all_its_requests(self):
+        server = Trickle(1.0, cut_after=100.0)  # every try fails after 100 seconds
+        f = self.make(server, retry_seconds=450.0)
+        for n in range(4):
+            with self.assertRaises(FetchError):
+                f.get(A + str(n))
+        # 101 + 2 + 101 + 8 + 101 for the first, then 101 + 2 + 101: over 450, and no more than one try for each after that
+        self.assertEqual(server.opened, 3 + 2 + 1 + 1)
+        before = server.opened
+        with self.assertRaises(FetchError):
+            f.get(B)
+        self.assertEqual(server.opened - before, 3)  # another host has its own
+
+    def test_quick_failures_are_tried_again_as_before(self):
+        server = Trickle(1.0, cut_after=0.0)
+        f = self.make(server)
+        with self.assertRaises(FetchError):
+            f.get(A)
+        self.assertEqual(server.opened, 3)
+
+
 class DeadlineTest(unittest.TestCase):
     def test_trickle_hits_deadline(self):
         from vulnwatch.net import read_limited
@@ -304,8 +403,9 @@ class DeadlineTest(unittest.TestCase):
         def clock():
             t[0] += 10
             return t[0]
-        with self.assertRaises(FetchError):
+        with self.assertRaises(FetchError) as cm:
             read_limited(Slow(), 10 ** 6, 30.0, clock)
+        self.assertFalse(cm.exception.transient)  # the time is up: asking again would spend it again
 
     def test_reads_until_eof_and_caps_size(self):
         from vulnwatch.net import read_limited
