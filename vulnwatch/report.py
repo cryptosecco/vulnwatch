@@ -46,10 +46,23 @@ class RunSummary:
     sources_ok: Dict[str, bool]
     auto_enabled: bool
     ignores: Dict[str, str] = field(default_factory=dict)
+    lockfiles_skipped: List[str] = field(default_factory=list)
 
 
 def _no_data(s: RunSummary) -> bool:
     return bool(s.sources_ok) and not any(s.sources_ok.values())
+
+
+def _coverage(s: RunSummary) -> List[str]:
+    """What the configuration kept out of the check, in one line: it is a choice, and it must stay in sight."""
+    files = len(s.lockfiles_skipped)
+    if not files:
+        return []
+    folders = len({os.path.dirname(p) for p in s.lockfiles_skipped})
+    return [t("Coverage: %s excluded by configuration (`lockfile_exclude`), %s not read.",
+              "Copertura: %s per configurazione (`lockfile_exclude`), %s.") % (
+                (t("%d folders", "%d cartelle escluse") if folders != 1 else t("%d folder", "%d cartella esclusa")) % folders,
+                (t("%d lockfiles", "%d lockfile non letti") if files != 1 else t("%d lockfile", "%d lockfile non letto")) % files), ""]
 
 
 def _block(group: List[Finding], s: RunSummary) -> List[str]:
@@ -130,6 +143,7 @@ def render_markdown(s: RunSummary, now: datetime) -> str:
                   _items(by_lane.get("malicious", [])), len(s.applied), _items(shadow), _items(waiting),
                   _items(by_lane.get("no_patch", [])), _items(approx), len(s.findings)), ""]
 
+    lines += _coverage(s)
     lines += _section("⚠️ " + t("Malicious packages", "Pacchetti malevoli"), _blocks(by_lane.get("malicious", []), s))
 
     body = []
@@ -189,7 +203,7 @@ def write_report(s: RunSummary, out_dir: str, now: datetime) -> Tuple[str, str]:
         f.write(render_markdown(s, now))
     data = {
         "date": s.date, "auto_enabled": s.auto_enabled, "sources_ok": s.sources_ok, "errors": s.errors,
-        "shadow": s.shadow, "applied": s.applied, "ignores": s.ignores,
+        "shadow": s.shadow, "applied": s.applied, "ignores": s.ignores, "lockfiles_skipped": s.lockfiles_skipped,
         "findings": [to_dict(f) for f in s.findings],
         "audits": {k: to_dict(v) for k, v in s.audits.items()},
     }

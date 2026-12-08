@@ -2,7 +2,8 @@
 import json
 import os
 import re
-from typing import Callable, Dict, List, Sequence, Tuple
+import stat
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..model import InventoryItem
 
@@ -142,21 +143,36 @@ def _is_protected(path: str, protected: Sequence[str]) -> bool:
     return False
 
 
-def _walk(d: str, depth: int, max_depth: int, protected: Sequence[str], out: List[InventoryItem]) -> None:
+def _identity(path: str) -> Optional[Tuple[int, int]]:
+    """Which folder this is on disk, however the path is spelled (case, `..`, links). None if it is not a folder."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino) if stat.S_ISDIR(st.st_mode) else None
+
+
+def _walk(d: str, depth: int, max_depth: int, protected: Sequence[str], out: List[InventoryItem],
+          excluded: Set[Tuple[int, int]], skipped: List[str]) -> None:
     if _is_protected(d, protected):
         return
     try:
         entries = sorted(os.scandir(d), key=lambda e: e.name)
     except OSError:
         return
+    # An excluded folder gives up its own lockfiles only: what is below it is still searched.
+    here_excluded = bool(excluded) and _identity(d) in excluded
     for e in entries:
         if e.is_symlink():
             continue
         if e.is_dir(follow_symlinks=False):
             if e.name in SKIP_DIRS or e.name.startswith(".") or depth + 1 > max_depth:
                 continue
-            _walk(e.path, depth + 1, max_depth, protected, out)
+            _walk(e.path, depth + 1, max_depth, protected, out, excluded, skipped)
         elif e.is_file(follow_symlinks=False) and e.name in _PARSERS:
+            if here_excluded:
+                skipped.append(e.path)
+                continue
             try:
                 if e.stat(follow_symlinks=False).st_size > MAX_FILE_BYTES:
                     continue
@@ -169,9 +185,14 @@ def _walk(d: str, depth: int, max_depth: int, protected: Sequence[str], out: Lis
                 out.append(InventoryItem("lockfile_pkg", name, version, eco, None, e.path))
 
 
-def scan(roots: Sequence[str], max_depth: int, protected: Sequence[str]) -> List[InventoryItem]:
+def scan(roots: Sequence[str], max_depth: int, protected: Sequence[str], exclude: Sequence[str] = (),
+         skipped: Optional[List[str]] = None) -> List[InventoryItem]:
+    """`exclude`: folders whose own lockfiles are not read. Each lockfile left out is appended to `skipped`, so that
+    the report can say how much was not looked at."""
     out: List[InventoryItem] = []
+    excluded = {i for i in map(_identity, exclude) if i is not None}
+    skipped = [] if skipped is None else skipped
     for root in roots:
         if os.path.isdir(root) and not os.path.islink(root):
-            _walk(root, 0, max_depth, protected, out)
+            _walk(root, 0, max_depth, protected, out, excluded, skipped)
     return out

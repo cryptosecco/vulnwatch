@@ -93,6 +93,38 @@ class MarkdownTest(unittest.TestCase):
         self.assertIn("rete giù", part)
 
 
+class CoverageTest(unittest.TestCase):
+    SKIPPED = ["/p/old/package-lock.json", "/p/old/requirements.txt", "/p/old/media/yarn.lock"]
+
+    def test_excluded_lockfiles_are_counted_in_one_line(self):
+        md = render_markdown(summary([], lockfiles_skipped=self.SKIPPED), NOW)
+        lines = [x for x in md.splitlines() if "lockfile_exclude" in x]
+        self.assertEqual(lines, ["Coverage: 2 folders excluded by configuration (`lockfile_exclude`), 3 lockfiles not read."])
+        self.assertLess(md.index(lines[0]), md.index("\n## "))
+
+    def test_one_folder_in_italian(self):
+        set_language("it")
+        try:
+            md = render_markdown(summary([], lockfiles_skipped=self.SKIPPED[:1]), NOW)
+        finally:
+            set_language("en")
+        self.assertIn("\nCopertura: 1 cartella esclusa per configurazione (`lockfile_exclude`), 1 lockfile non letto.\n", md)
+
+    def test_nothing_excluded_nothing_said(self):
+        self.assertNotIn("lockfile_exclude", render_markdown(summary([]), NOW))
+
+    def test_json_lists_what_was_not_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, json_path = write_report(summary([], lockfiles_skipped=self.SKIPPED), d, NOW)
+            with open(json_path) as fh:
+                data = json.load(fh)
+        self.assertEqual(data["lockfiles_skipped"], self.SKIPPED)
+
+    def test_markdown_counts_and_does_not_list_paths(self):
+        md = render_markdown(summary([], lockfiles_skipped=["/p/[x](http://evil.example)/yarn.lock"]), NOW)
+        self.assertNotIn("evil.example", md)
+
+
 class GroupingTest(unittest.TestCase):
     def setUp(self):
         set_language("it")

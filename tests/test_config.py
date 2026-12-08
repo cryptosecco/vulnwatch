@@ -61,6 +61,20 @@ class LoadConfigTest(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_config(self._write(data))
 
+    def test_lockfile_exclude_is_optional(self):
+        self.assertEqual(load_config(REPO_CONFIG).lockfile_exclude, ())
+        data = self._base()
+        data["lockfile_exclude"] = ["~/Code/old copy", "/srv/old"]
+        c = load_config(self._write(data))
+        self.assertEqual(c.lockfile_exclude, (os.path.expanduser("~") + "/Code/old copy", "/srv/old"))
+
+    def test_lockfile_exclude_rejects_what_is_not_a_list_of_absolute_paths(self):
+        for bad in ("~/Code/old", [1], [""], ["Code/old"], ["./old"], None):
+            data = self._base()
+            data["lockfile_exclude"] = bad
+            with self.assertRaises(ConfigError, msg=repr(bad)):
+                load_config(self._write(data))
+
     def test_host_intervals(self):
         self.assertEqual(load_config(REPO_CONFIG).host_intervals, {"cve.now": 2.0})
         data = self._base()

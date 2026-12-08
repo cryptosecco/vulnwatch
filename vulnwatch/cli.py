@@ -96,19 +96,23 @@ def _ctx(cfg: Config, dev: bool, problems: List[str], tmp: str, store: Store, ru
          notify=None) -> RunContext:
     brew = BrewClient(run, cfg.brew)
 
+    skipped: List[str] = []
+
     def inventory():
+        del skipped[:]
         if cfg.brew is None:
-            return collect(cfg, run, None)
+            return collect(cfg, run, None, skipped)
         r = run([cfg.brew, "info", "--json=v2", "--installed"], timeout=300, env=brew_env())
         if r.returncode != 0:
             raise RuntimeError(t("brew info --installed failed", "brew info --installed non riuscito"))
-        return collect(cfg, run, json.loads(r.stdout))
+        return collect(cfg, run, json.loads(r.stdout), skipped)
 
     return RunContext(
         cfg=cfg, fetcher=fetcher, store=store, run=run, brew=brew, now=datetime.now(timezone.utc), tmp_dir=tmp,
         dev=dev, selfcheck=lambda: problems, inventory=inventory,
         notify=notify or (lambda t: report_mod.notify(t, run)),
-        report_dir=os.path.join(cfg.state_dir, "reports"), actions_log=os.path.join(cfg.log_dir, "actions.jsonl"))
+        report_dir=os.path.join(cfg.state_dir, "reports"), actions_log=os.path.join(cfg.log_dir, "actions.jsonl"),
+        lockfiles_skipped=skipped)
 
 
 def _run(cfg: Config, dev: bool, problems: List[str], notify) -> int:

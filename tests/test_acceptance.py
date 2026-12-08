@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from tests.helpers import NOW, json_bytes
 from tests.test_config import REPO_CONFIG
+from vulnwatch import cli
 from vulnwatch.brew_client import BrewClient
 from vulnwatch.config import NpmGlobal, load_config
 from vulnwatch.model import InventoryItem
@@ -131,6 +132,28 @@ class AcceptanceTest(unittest.TestCase):
         b.go(inventory=[])
         self.assertTrue(source_log(a.fetcher))
         self.assertEqual(source_log(a.fetcher), source_log(b.fetcher))
+
+    def test_excluded_lockfiles_are_not_matched_and_the_report_counts_them(self):
+        s = Scenario()
+        code_dir = os.path.join(s.tmp, "Code")
+        lock = {"lockfileVersion": 3, "packages": {"": {}, "node_modules/pnpm": {"version": "9.0.0"}}}
+        for rel in ("old", "old/sub", "live"):
+            os.makedirs(os.path.join(code_dir, rel))
+            with open(os.path.join(code_dir, rel, "package-lock.json"), "w") as f:
+                json.dump(lock, f)
+        cfg = dataclasses.replace(s.cfg, brew=None, npm_global=None, runtimes=(), lockfile_roots=(code_dir,),
+                                  lockfile_exclude=(os.path.join(code_dir, "old"),))
+        run = FakeRunner({("/usr/bin/sw_vers", "-productVersion"): subprocess.CompletedProcess([], 0, "27.0.1\n", "")})
+        ctx = dataclasses.replace(cli._ctx(cfg, True, [], s.tmp, s.store, run, s.fetcher, s.notes.append), now=NOW)
+        code, summary = run_daily(ctx)
+        self.assertEqual(code, 0)
+        where = sorted({os.path.relpath(f.item.location, code_dir) for f in summary.findings if f.item.kind == "lockfile_pkg"})
+        self.assertEqual(where, ["live/package-lock.json", "old/sub/package-lock.json"])
+        with open(os.path.join(ctx.report_dir, "2026-11-03.md")) as f:
+            md = f.read()
+        self.assertIn("\nCoverage: 1 folder excluded by configuration (`lockfile_exclude`), 1 lockfile not read.\n", md)
+        with open(os.path.join(ctx.report_dir, "2026-11-03.json")) as f:
+            self.assertEqual(json.load(f)["lockfiles_skipped"], [os.path.join(code_dir, "old", "package-lock.json")])
 
     def test_sync_functions_take_no_inventory(self):
         for mod in (kev, cvenow, cverecord, osv):

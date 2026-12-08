@@ -44,7 +44,7 @@ The numbers do not protect against someone who rewrites the report itself before
 
 ### Where your agents are
 
-vulnwatch knows `~/.claude`, `~/.claude.json`, `~/.grok`, `~/.gemini`, `~/.cursor`, `~/.agents`, `~/.config/claude`, `~/.config/opencode` and `~/.windsurf`, and their counterparts (`.claude`, `.grok`, `.gemini`, `.cursor`, `.agents`, `.opencode`) inside the projects of `lockfile_roots`. **Nothing else is guessed.** If your agent keeps its files elsewhere, name the place in `host.agent_paths`; globs are allowed.
+vulnwatch knows `~/.claude`, `~/.claude.json`, `~/.grok`, `~/.gemini`, `~/.cursor`, `~/.agents`, `~/.config/claude`, `~/.config/opencode` and `~/.windsurf`, and their counterparts (`.claude`, `.grok`, `.gemini`, `.cursor`, `.agents`, `.opencode`) inside the projects of `lockfile_roots`. **Nothing else is guessed.** If your agent keeps its files elsewhere, name the place in `host.agent_paths`; globs are allowed. `lockfile_exclude` leaves lockfiles out of the vulnerability check only: the projects in an excluded folder are still examined here ([configuration](configuration.md#leaving-a-folder-out-of-the-lockfile-search)).
 
 | A path that is… | What is examined |
 |---|---|

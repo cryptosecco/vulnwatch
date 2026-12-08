@@ -2,7 +2,7 @@
 
 `./setup.sh` writes `config/config.json` for you. Edit it when you want to change something, then reinstall with `sudo ./install.sh "$(git rev-parse HEAD)"`: the installed copy is root-owned, so changes in your clone take effect only when you reinstall. The file is git-ignored, so your repo stays clean.
 
-The loader is strict. An unknown key, a missing key or a wrong type stops the job with a clear message (`vulnwatch status` and the notification show it). Paths may start with `~`. Every key is required except `language` and `host`.
+The loader is strict. An unknown key, a missing key or a wrong type stops the job with a clear message (`vulnwatch status` and the notification show it). Paths may start with `~`. Every key is required except `language`, `host` and `lockfile_exclude`.
 
 ## What you are likely to change
 
@@ -14,9 +14,35 @@ The loader is strict. An unknown key, a missing key or a wrong type stops the jo
 | `hold` | list of names | `[]` | Package or formula names that are never applied automatically, even with a green audit. |
 | `lockfile_roots` | list of paths | detected | Folders searched for project lockfiles. |
 | `lockfile_max_depth` | int | `4` | How many folder levels below each root are searched. |
+| `lockfile_exclude` | list of paths | `[]` | Folders whose own lockfiles are not read; their subfolders are still searched. See [Leaving a folder out](#leaving-a-folder-out-of-the-lockfile-search). |
 | `protected_dirs` | list of paths | Documents, Desktop, Downloads, iCloud Drive, this repo's test fixtures | Never entered while searching, even when they sit under a root. This keeps macOS from asking for permission and keeps iCloud from downloading files. |
 | `venv_roots` | list of paths | same as `lockfile_roots` | Where Python virtual environments are checked after an upgrade, to report any the upgrade broke. |
 | `app_dirs` | list of paths | `/Applications`, `~/Applications` | Where apps are inventoried. |
+
+### Leaving a folder out of the lockfile search
+
+Use `lockfile_exclude` for a copy of a project that you keep but no longer work on, when it sits under a root that you still want checked. The key is optional.
+
+- **One folder, not what is below it.** An entry leaves out the lockfiles that are directly in that folder. Its subfolders are still searched, so a lockfile in a subfolder needs an entry of its own. An exclusion can therefore never hide more than the folders you name.
+- **Paths** are absolute or start with `~`. An entry is matched as the folder it is on disk, so capitals, a trailing `/` or a link in the path make no difference. An entry that is not a folder below one of the roots leaves nothing out.
+- **The report says it.** When at least one lockfile was left out, the head of the daily report has one line: `Coverage: 2 folders excluded by configuration (lockfile_exclude), 2 lockfiles not read.` The JSON report lists the files in `lockfiles_skipped`. No such line means that nothing was left out, which is also how you notice an entry that matches nothing.
+- **Only the vulnerability check.** [The check of this Mac](host.md) still examines the hooks, the instruction files and the git configuration of an excluded folder: what can run there can run whether or not you still work on it.
+
+Example: an old copy with a lockfile at its top and one in `media/`.
+
+```json
+"lockfile_roots": ["~/Code"],
+"lockfile_exclude": ["~/Code/old-app", "~/Code/old-app/media"]
+```
+
+**Hidden folders and worktrees.** The search never enters a folder whose name starts with a dot, with or without `lockfile_exclude`. If live copies of a project are kept in one (for example worktrees under `~/Code/old-app/.claude/worktrees`), list that folder as a root of its own. A root is searched whatever its name, and the exclusion of the folders above it does not reach it:
+
+```json
+"lockfile_roots": ["~/Code", "~/Code/old-app/.claude/worktrees"],
+"lockfile_exclude": ["~/Code/old-app", "~/Code/old-app/media"]
+```
+
+Every root is also a place where the check of this Mac looks for projects, so the copies in that folder are examined there too.
 
 ## Tools on this Mac (detected by setup)
 

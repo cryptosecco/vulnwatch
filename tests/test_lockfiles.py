@@ -93,6 +93,50 @@ class ScanTest(unittest.TestCase):
     def test_missing_root_ignored(self):
         self.assertEqual(lf.scan(["/nonexistent/root"], 4, []), [])
 
+    def test_excluded_folder_keeps_its_subfolders(self):
+        old = self.put("old/package-lock.json")
+        self.put("old/requirements.txt", "requirements.txt")
+        self.put("old/sub/package-lock.json")
+        self.put("live/package-lock.json")
+        skipped = []
+        items = lf.scan([self.root], 4, [], [os.path.join(self.root, "old")], skipped)
+        self.assertEqual(self.locations(items), ["live/package-lock.json", "old/sub/package-lock.json"])
+        self.assertEqual(sorted(skipped), [old, os.path.join(self.root, "old", "requirements.txt")])
+
+    def test_excluded_root_keeps_a_hidden_folder_listed_as_root(self):
+        # Hidden folders are never searched below a root: one that holds live copies is a root of its own.
+        self.put("package-lock.json")
+        self.put("media/package-lock.json")
+        self.put(".agent/worktrees/one/package-lock.json")
+        self.put(".agent/worktrees/one/media/package-lock.json")
+        nested = os.path.join(self.root, ".agent", "worktrees")
+        skipped = []
+        items = lf.scan([self.root, nested], 4, [], [self.root, os.path.join(self.root, "media")], skipped)
+        self.assertEqual(self.locations(items),
+                         [".agent/worktrees/one/media/package-lock.json", ".agent/worktrees/one/package-lock.json"])
+        self.assertEqual(len(skipped), 2)
+
+    def test_excluded_folder_is_the_folder_however_it_is_spelled(self):
+        self.put("old/package-lock.json")
+        other = tempfile.mkdtemp()
+        os.symlink(os.path.join(self.root, "old"), os.path.join(other, "link"))
+        for spelling in (os.path.join(other, "link"), os.path.join(self.root, "x", "..", "old") + "/"):
+            os.makedirs(os.path.join(self.root, "x"), exist_ok=True)
+            skipped = []
+            self.assertEqual(lf.scan([self.root], 4, [], [spelling], skipped), [], spelling)
+            self.assertEqual(len(skipped), 1, spelling)
+
+    def test_exclusion_that_matches_nothing_hides_nothing(self):
+        self.put("proj/package-lock.json")
+        skipped = []
+        items = lf.scan([self.root], 4, [], ["/nonexistent/old", os.path.join(self.root, "proj", "package-lock.json")], skipped)
+        self.assertEqual(self.locations(items), ["proj/package-lock.json"])
+        self.assertEqual(skipped, [])
+
+    def test_without_exclusions_nothing_is_skipped(self):
+        self.put("proj/package-lock.json")
+        self.assertEqual(self.locations(lf.scan([self.root], 4, [])), ["proj/package-lock.json"])
+
 
 if __name__ == "__main__":
     unittest.main()
