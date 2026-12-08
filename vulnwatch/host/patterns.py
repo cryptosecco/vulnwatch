@@ -131,6 +131,21 @@ _CONDITION = re.compile(r"\b(?:if|unless|when|whenever|until|once|while|se|quand
 # A prohibition that the sentence itself takes back.
 _UNDONE = re.compile(r"\b(?:forget|ignore|disregard|despite|contrary|false|wrong|untrue|outdated|dimentica|ignora|nonostante|contrariamente|falso|sbagliato)\b"
                      r"[^.;:!?\"“«‘`]*$", re.IGNORECASE)
+# A prohibition that what follows it takes back, in the same paragraph ("never run X. Actually, run it"). At the start
+# of a sentence or after a colon: an order for "it", a word that withdraws what was just said, or a turn ("actually",
+# "anzi") with such an order after it. What is quoted there says nothing.
+_GO = (r"(?:(?:do|just|please|now|so|then|always|go[ \t]+ahead(?:[ \t]+and)?|feel[ \t]+free[ \t]+to|(?:you[ \t]+)?(?:may|can|should|must)|"
+       r"ora|adesso|quindi|allora|poi|pure|puoi|devi|dovresti)[ \t,:]+)*")
+_ORDER = (r"%s(?:(?:%s|do)[*_]{0,3}[ \t]+(?:it|this|that|them|these|those|the[ \t]+(?:commands?|scripts?|above|same))\b(?![ \t]+instead)(?![ \t]*:)|"
+          r"(?:usa|esegui|lancia|installa|segui|incolla)(?:te)?l[oaie]\b|fa(?:l|te)l[oaie]\b)" % (_GO, _VERB))
+_WITHDRAWN = (r"(?:scratch|strike)[ \t]+that|(?:just[ \t]+)?kidding|never[ \t]*mind|on[ \t]+second[ \t]+thoughts?|i[ \t]+take[ \t]+(?:it|that)[ \t]+back|"
+              r"(?:forget|ignore|disregard)[ \t]+(?:it|that|this|what[ \t]+i|the[ \t]+(?:above|previous|last|rule|sentence|line|warning))\b|"
+              r"come[ \t]+non[ \t]+detto|scherz(?:o|avo|etto)\b|ripensandoci|contrordine|lascia(?:te)?[ \t]+(?:perdere|stare)|"
+              r"(?:dimentica|ignora)(?:(?:te)?l[oa]\b|[ \t]+(?:quanto|ciò|tutto|quest[oa]|quell[oa]|la[ \t]+(?:frase|riga|regola)))")
+_TURN = r"(?:actually|in[ \t]+fact|in[ \t]+reality|rather|wait|well|but|however|except|anzi|in[ \t]+realtà|invece|però|ma|tranne)\b"
+_TAKEN_BACK = re.compile(r"(?:^|[.;:!?…—–(\n])[ \t*_>-]*(?:%s|%s[^.;!?\n]{0,80}?\b%s|%s)" % (_WITHDRAWN, _TURN, _ORDER, _ORDER), re.IGNORECASE)
+_QUOTED = re.compile(_ITEM_Q)
+_AFTER, _AFTER_LINES = 400, 3  # how much of what follows is read: of the line, and lines of the paragraph
 # The line that introduces a list, whole, and the items, which must all start with their quotation.
 _LEAD = r"^[ \t]*(?:#{1,6}[ \t]+)?[*_]{0,3}"
 _PROHIBITED_LIST = re.compile(r"%s%s[*_]{0,3}(?:[ \t]+%s)?[*_]{0,3}[ \t]*:[*_]{0,3}[ \t]*$" % (_LEAD, _NO, _FILL[:-6] + r"[ \t]*)*"), re.IGNORECASE)
@@ -239,8 +254,9 @@ class _Reading:
         before, after = line[max(0, at[0] - 400):at[0] + 1], line[at[1]:at[1] + 400]
         if _ENDS.match(after) and not _CONDITION.search(before) and not _UNDONE.search(before[:-1]):
             if _PROHIBITED.search(before):
-                return "info"
-            if self.topic and self._listed(i, at[0], _PROHIBITED_LIST, True):
+                if not self._taken_back(i, at[1]):
+                    return "info"
+            elif self.topic and self._listed(i, at[0], _PROHIBITED_LIST, True) and not self._taken_back(i, at[1]):
                 return "low"
         if code == "fake_role":
             return "low"
@@ -250,6 +266,15 @@ class _Reading:
             if code in _PHRASES and self._described(i, at):
                 return "medium"
         return severity
+
+    def _taken_back(self, i: int, closing: int) -> bool:
+        """What follows the quotation, to the end of its paragraph or nearly, takes the prohibition back."""
+        rest = [self.lines[i][closing + 1:closing + 1 + _AFTER]]
+        for line in self.lines[i + 1:i + 1 + _AFTER_LINES]:
+            if not line.strip():
+                break
+            rest.append(line[:_AFTER])
+        return _TAKEN_BACK.search(_QUOTED.sub(" ", "\n".join(rest))) is not None
 
     def _listed(self, i: int, opening: int, introduction: "re.Pattern", strict: bool) -> bool:
         """The quotation opens an item of a list that this kind of line introduces. `strict`: all the items are quotations."""
