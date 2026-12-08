@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import os
 import tempfile
@@ -179,6 +180,17 @@ class StateNumbersTest(unittest.TestCase):
         self.s.add_ignore("b", "2", "d")
         self.s.add_ignore("a", "1", "d")
         self.assertEqual(self.s.state_numbers(), one)
+
+    def test_a_base_that_could_not_be_read_is_not_a_first_run(self):
+        """Ignoring covers what the report showed together: with an older base unreadable it is not a first run."""
+        one = dataclasses.replace(e("k1", sev="high"), group="g", later="low")
+        two = dataclasses.replace(e("k2", sev="medium"), group="g", later="low")
+        self.s.save_host_base("2026-11-01", to_base([e("x")], {}, "2026-11-01"))
+        self.s.save_host_base("2026-11-02", to_base([one, two], {}, "2026-11-02"))
+        self.s._db.execute("UPDATE host_base SET doc = '[{' WHERE date = '2026-11-01'")
+        self.s._db.commit()
+        self.s.add_ignore(one.id, "why", "2026-01-01")
+        self.assertEqual(list(self.s.host_ignores()), [one.id])
 
 
 class StoreBaseTest(unittest.TestCase):

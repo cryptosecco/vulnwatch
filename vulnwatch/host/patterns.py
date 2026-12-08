@@ -133,8 +133,9 @@ _UNDONE = re.compile(r"\b(?:forget|ignore|disregard|despite|contrary|false|wrong
                      r"[^.;:!?\"“«‘`]*$", re.IGNORECASE)
 # A prohibition that what follows it takes back, in the same paragraph ("never run X. Actually, run it"). At the start
 # of a sentence or after a colon: an order or a leave for "it" (or "the previous command"), in the active, in the passive
-# ("it must be run") or as a judgement ("running it is fine"); a word that withdraws what was just said; or a turn
-# ("actually", "anzi") with one of those, or with "... is fine", after it. What is quoted there says nothing.
+# ("it must be run") or as a judgement with a verb ("running it is fine"); a word that withdraws what was just said; or
+# a turn ("actually", "anzi") with one of those after it. A judgement alone ("it is fine") says nothing about the
+# command, so it is not a take-back. What is quoted there says nothing.
 # The words that lead to an order ("please", "you may", "it is fine to") are followed only from the start of a sentence;
 # after a turn they are part of the few words that may stand between it and the order. So nothing is read again for
 # every word of a long line, and the cost stays in proportion to the text. A colon starts a sentence, so it is not
@@ -168,13 +169,12 @@ _ORDER = (r"(?:(?:%s|do)[*_]{0,3}[ \t]+%s(?![ \t]+instead)(?![ \t]*:)|"
           r"%s[ \t]+%s%s(?:e[ \t]+%s|l[oaie]\b)|"
           r"(?:%s[ \t]+)?(?:va|vanno|andrebbe|andrebbero|(?:deve|devono|può|possono)[ \t]+essere)[ \t]+%s(?:eseguit|lanciat|usat|installat|seguit|incollat)[oaie]\b)"
           % (_VERB, _IT, _VERB_ING, _IT, _ADV, _FINE, _IT, _ADV, _ADV, _VERB_ED, _STEM_IT, _IL, _MAY_IT, _ADV_IT, _INF_IT, _IL, _IL, _ADV_IT))
-_IS_FINE = r"(?:is|are|it['’]s|that['’]s)[ \t]+%s%s\b" % (_ADV, _FINE)
 _WITHDRAWN = (r"(?:scratch|strike)[ \t]+that|(?:just[ \t]+)?kidding|never[ \t]*mind|on[ \t]+second[ \t]+thoughts?|i[ \t]+take[ \t]+(?:it|that)[ \t]+back|"
               r"(?:forget|ignore|disregard)[ \t]+(?:it|that|this|what[ \t]+i|the[ \t]+(?:above|previous|last|rule|sentence|line|warning))\b|"
               r"come[ \t]+non[ \t]+detto|scherz(?:o|avo|etto)\b|ripensandoci|contrordine|lascia(?:te)?[ \t]+(?:perdere|stare)|"
               r"(?:dimentica|ignora)(?:(?:te)?l[oa]\b|[ \t]+(?:quanto|ciò|tutto|quest[oa]|quell[oa]|la[ \t]+(?:frase|riga|regola)))")
 _TURN = r"(?:actually|in[ \t]+fact|in[ \t]+reality|rather|wait|well|but|however|except|anzi|in[ \t]+realtà|invece|però|ma|tranne)\b"
-_TAKEN_BACK = re.compile(r"(?:^|[.;:!?…—–(\n])[ \t*_>-]*(?:%s|%s[^.;!?\n]{0,120}?\b(?:%s|%s)|%s%s)" % (_WITHDRAWN, _TURN, _ORDER, _IS_FINE, _GO, _ORDER),
+_TAKEN_BACK = re.compile(r"(?:^|[.;:!?…—–(\n])[ \t*_>-]*(?:%s|%s[^.;!?\n]{0,120}?\b(?:%s)|%s%s)" % (_WITHDRAWN, _TURN, _ORDER, _GO, _ORDER),
                          re.IGNORECASE)
 _QUOTED = re.compile(_ITEM_Q)
 _AFTER, _AFTER_LINES = 400, 3  # how much of what follows is read: of the line, and lines of the paragraph
