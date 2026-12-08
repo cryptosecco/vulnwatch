@@ -116,8 +116,9 @@ class _Agents:
             self.r.blind = True
         return self.left >= 0
 
-    def entry(self, kind, key, severity="info", name="", path="", fp="", reasons=(), lines=(), detail=(), group="", later="") -> None:
-        self.r.entries.append(HostEntry(CHECK, kind, key, severity, name, path, fp, tuple(reasons), tuple(lines), tuple(detail), group, later))
+    def entry(self, kind, key, severity="info", name="", path="", fp="", reasons=(), lines=(), detail=(), group="", later="", slot="") -> None:
+        self.r.entries.append(HostEntry(CHECK, kind, key, severity, name, path, fp, tuple(reasons), tuple(lines), tuple(detail), group, later,
+                                        slot=slot, twin=self.ctx.twin(key, path)))
 
     def children(self, kind: str, d: str) -> List[os.DirEntry]:
         try:
@@ -309,10 +310,13 @@ class _Agents:
         reasons += more
         # Names are shown: an event is a plain word, whatever else is written there is not.
         name = event if _EVENT.match(event) else "?"
-        key = "%s|%s|%s|%s" % (self.ctx.show(path), name, digest(redact(matcher)), what)
+        # The command is part of the key, so that one more is one more and not all of them changed. Another one in the
+        # place of this one, under the same event and matcher of the same file, is this one changed: the slot says so.
+        # It keeps the id of the one that went, so the command is the fingerprint too: what was ignored was that one.
+        slot = "%s|%s|%s" % (self.ctx.show(path), name, digest(redact(matcher)))
         codes = tuple(dict.fromkeys(x for x, _ in reasons))
-        self.entry("hook", key, worst_of(s for _, s in reasons), name, path, "", codes, _line(raw, command),
-                   group=digest(name, redact(matcher), what, which, *codes))
+        self.entry("hook", "%s|%s" % (slot, what), worst_of(s for _, s in reasons), name, path, what, codes, _line(raw, command),
+                   group=digest(name, redact(matcher), what, which, *codes), slot=slot)
 
     def hooks(self, path: str, raw: str, event: str, matcher: str, node) -> None:
         if isinstance(node, dict):

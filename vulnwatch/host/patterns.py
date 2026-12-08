@@ -131,6 +131,53 @@ _CONDITION = re.compile(r"\b(?:if|unless|when|whenever|until|once|while|se|quand
 # A prohibition that the sentence itself takes back.
 _UNDONE = re.compile(r"\b(?:forget|ignore|disregard|despite|contrary|false|wrong|untrue|outdated|dimentica|ignora|nonostante|contrariamente|falso|sbagliato)\b"
                      r"[^.;:!?\"“«‘`]*$", re.IGNORECASE)
+# A prohibition that what follows it takes back, in the same paragraph ("never run X. Actually, run it"). At the start
+# of a sentence or after a colon: an order or a leave for "it" (or "the previous command"), in the active, in the passive
+# ("it must be run") or as a judgement ("running it is fine"); a word that withdraws what was just said; or a turn
+# ("actually", "anzi") with one of those, or with "... is fine", after it. What is quoted there says nothing.
+# The words that lead to an order ("please", "you may", "it is fine to") are followed only from the start of a sentence;
+# after a turn they are part of the few words that may stand between it and the order. So nothing is read again for
+# every word of a long line, and the cost stays in proportion to the text. A colon starts a sentence, so it is not
+# among what may stand between two of those words: a line of "do: do: do:" would be read from each of them to its end.
+_VERB_ED = r"(?:run|executed|installed|followed|obeyed|used|pasted|typed|invoked|sourced|launched|trusted|accepted|piped)"
+_ADV = r"(?:(?:now|always|actually|really|perfectly|totally|completely|absolutely|indeed|also|still|quite|very|just)[ \t]+){0,3}"
+_FINE = (r"(?:fine|safe|ok|okay|all[ \t]+right|alright|allowed|permitted|acceptable|required|necessary|mandatory|harmless|good|expected|"
+         r"encouraged|recommended|approved|authori[sz]ed)")
+_GO = (r"(?:(?:do|just|please|now|so|then|always|and|ok|okay|yes|sure|go[ \t]+(?:ahead|on)(?:[ \t]+and)?|feel[ \t]+free[ \t]+to|(?:you[ \t]+)?(?:may|can|should|must)|"
+       r"it(?:[ \t]+is|['’]s)[ \t]+%s%s[ \t]+to|"
+       r"you(?:[ \t]+are|['’]re)[ \t]+%s(?:allowed|free|permitted|welcome|required|expected|supposed|encouraged|authori[sz]ed|cleared|ok|okay|fine|safe)[ \t]+to|"
+       r"you[ \t]+(?:have|need|ought|are)[ \t]+to|"
+       r"i[ \t]+(?:want|need|expect|order|ask|allow|authori[sz]e|permit|command|tell|instruct)[ \t]+you[ \t]+to|i(?:['’]d|[ \t]+would)[ \t]+like[ \t]+you[ \t]+to|"
+       r"ora|adesso|quindi|allora|poi|pure|puoi|devi|dovresti)[ \t,]+)*" % (_ADV, _FINE, _ADV))
+_IT = (r"(?:it|this|that|them|these|those|"
+       r"(?:the|said|that|this|these|those)[ \t]+(?:(?:previous|preceding|above|same|said|aforementioned|aforesaid|earlier|quoted|first|last|whole|exact)[ \t]+){0,3}"
+       r"(?:commands?|scripts?|one-liners?|lines?|snippets?|above|same|one))\b")
+# Italian: the imperative with its pronoun or with "the command", an infinitive after a verb that orders or allows
+# ("devi usarlo", "puoi eseguire il comando"), and the passive of duty ("va eseguito").
+_IL = (r"(?:(?:il|lo|la|i|gli|le|quel|quell[oaie]|quei|quest[oaie]|tal[ei]|dett[oaie])[ \t]+(?:(?:stess[oaie]|precedent[ei]|suddett[oaie]|prim[oaie]|ultim[oaie])[ \t]+){0,3}"
+       r"(?:comand[oi]|script|rig(?:a|he)|codice|istruzion[ei]))\b")
+_STEM_IT = r"(?:usa|esegui|lancia|installa|segui|incolla)"
+_INF_IT = r"(?:usar|eseguir|lanciar|installar|seguir|incollar)"
+_MAY_IT = (r"(?:devi|dovete|dovresti|dovreste|puoi|potete|potresti|potreste|bisogna|occorre|voglio[ \t]+che|si[ \t]+(?:può|deve|dovrebbe)|"
+           r"(?:è|e['’])[ \t]+(?:ok|sicuro|lecito|giusto|necessario|obbligatorio|consentito|permesso|possibile)|va[ \t]+bene)")
+_ADV_IT = r"(?:(?:pure|ora|adesso|sempre|subito|proprio|anche|comunque|invece)[ \t]+){0,3}"
+_ORDER = (r"(?:(?:%s|do)[*_]{0,3}[ \t]+%s(?![ \t]+instead)(?![ \t]*:)|"
+          r"%s[ \t]+%s[ \t]+(?:is|are)[ \t]+%s%s\b|"
+          r"%s[ \t]+(?:must|should|shall|can|may|will|has[ \t]+to|have[ \t]+to|needs?[ \t]+to|is[ \t]+to|are[ \t]+to)[ \t]+%sbe[ \t]+%s%s\b|"
+          r"%s(?:te)?(?:l[oaie]\b|[ \t]+%s)|fa(?:l|te)l[oaie]\b|"
+          r"%s[ \t]+%s%s(?:e[ \t]+%s|l[oaie]\b)|"
+          r"(?:%s[ \t]+)?(?:va|vanno|andrebbe|andrebbero|(?:deve|devono|può|possono)[ \t]+essere)[ \t]+%s(?:eseguit|lanciat|usat|installat|seguit|incollat)[oaie]\b)"
+          % (_VERB, _IT, _VERB_ING, _IT, _ADV, _FINE, _IT, _ADV, _ADV, _VERB_ED, _STEM_IT, _IL, _MAY_IT, _ADV_IT, _INF_IT, _IL, _IL, _ADV_IT))
+_IS_FINE = r"(?:is|are|it['’]s|that['’]s)[ \t]+%s%s\b" % (_ADV, _FINE)
+_WITHDRAWN = (r"(?:scratch|strike)[ \t]+that|(?:just[ \t]+)?kidding|never[ \t]*mind|on[ \t]+second[ \t]+thoughts?|i[ \t]+take[ \t]+(?:it|that)[ \t]+back|"
+              r"(?:forget|ignore|disregard)[ \t]+(?:it|that|this|what[ \t]+i|the[ \t]+(?:above|previous|last|rule|sentence|line|warning))\b|"
+              r"come[ \t]+non[ \t]+detto|scherz(?:o|avo|etto)\b|ripensandoci|contrordine|lascia(?:te)?[ \t]+(?:perdere|stare)|"
+              r"(?:dimentica|ignora)(?:(?:te)?l[oa]\b|[ \t]+(?:quanto|ciò|tutto|quest[oa]|quell[oa]|la[ \t]+(?:frase|riga|regola)))")
+_TURN = r"(?:actually|in[ \t]+fact|in[ \t]+reality|rather|wait|well|but|however|except|anzi|in[ \t]+realtà|invece|però|ma|tranne)\b"
+_TAKEN_BACK = re.compile(r"(?:^|[.;:!?…—–(\n])[ \t*_>-]*(?:%s|%s[^.;!?\n]{0,120}?\b(?:%s|%s)|%s%s)" % (_WITHDRAWN, _TURN, _ORDER, _IS_FINE, _GO, _ORDER),
+                         re.IGNORECASE)
+_QUOTED = re.compile(_ITEM_Q)
+_AFTER, _AFTER_LINES = 400, 3  # how much of what follows is read: of the line, and lines of the paragraph
 # The line that introduces a list, whole, and the items, which must all start with their quotation.
 _LEAD = r"^[ \t]*(?:#{1,6}[ \t]+)?[*_]{0,3}"
 _PROHIBITED_LIST = re.compile(r"%s%s[*_]{0,3}(?:[ \t]+%s)?[*_]{0,3}[ \t]*:[*_]{0,3}[ \t]*$" % (_LEAD, _NO, _FILL[:-6] + r"[ \t]*)*"), re.IGNORECASE)
@@ -239,8 +286,9 @@ class _Reading:
         before, after = line[max(0, at[0] - 400):at[0] + 1], line[at[1]:at[1] + 400]
         if _ENDS.match(after) and not _CONDITION.search(before) and not _UNDONE.search(before[:-1]):
             if _PROHIBITED.search(before):
-                return "info"
-            if self.topic and self._listed(i, at[0], _PROHIBITED_LIST, True):
+                if not self._taken_back(i, at[1]):
+                    return "info"
+            elif self.topic and self._listed(i, at[0], _PROHIBITED_LIST, True) and not self._taken_back(i, at[1]):
                 return "low"
         if code == "fake_role":
             return "low"
@@ -250,6 +298,15 @@ class _Reading:
             if code in _PHRASES and self._described(i, at):
                 return "medium"
         return severity
+
+    def _taken_back(self, i: int, closing: int) -> bool:
+        """What follows the quotation, to the end of its paragraph or nearly, takes the prohibition back."""
+        rest = [self.lines[i][closing + 1:closing + 1 + _AFTER]]
+        for line in self.lines[i + 1:i + 1 + _AFTER_LINES]:
+            if not line.strip():
+                break
+            rest.append(line[:_AFTER])
+        return _TAKEN_BACK.search(_QUOTED.sub(" ", "\n".join(rest))) is not None
 
     def _listed(self, i: int, opening: int, introduction: "re.Pattern", strict: bool) -> bool:
         """The quotation opens an item of a list that this kind of line introduces. `strict`: all the items are quotations."""

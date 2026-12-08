@@ -66,7 +66,7 @@ A macOS notification such as *"3 waiting for you · 0 applied · 0 malicious"*, 
 > [untrusted text] `OpenSSL: example advisory title`
 ```
 
-The report also lists what has no patch yet, approximate matches to verify, malicious packages, ignored entries and whether every source answered. It also shows what vulnwatch would have upgraded on its own while it is in shadow mode.
+The report also lists what has no patch yet, approximate matches to verify, malicious packages, ignored entries and whether every source answered. A record of a malicious package that OSV has withdrawn is only cited as withdrawn: it does not count as malicious, does not stop an upgrade and never leads to quarantine. It also shows what vulnwatch would have upgraded on its own while it is in shadow mode.
 
 ## Why you can trust it
 
@@ -92,6 +92,8 @@ The report also lists what has no patch yet, approximate matches to verify, mali
 | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | Vulnerabilities exploited in the wild |
 | [CVE records](https://github.com/CVEProject/cvelistV5) | Official affected-version ranges |
 | [OSV](https://osv.dev) (npm, PyPI) | Package advisories and malicious packages |
+
+A source that fails for a moment (a timeout, an answer cut short, a 429 or a 5xx) is asked again, at most twice and without hurrying its host; one that keeps failing leaves the run incomplete, and the report says so.
 
 It matches them against:
 - macOS itself and the apps in `/Applications`;

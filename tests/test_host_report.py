@@ -197,7 +197,7 @@ class IntegrityTest(ReportCase):
     def test_base_edited_in_between_gives_another_number(self):
         self.h.put("home/.zshrc", "x")
         a = self.go()
-        date, doc, _ = self.h.store.host_base("9999")
+        date, doc, _, _ = self.h.store.host_base("9999")
         self.h.store.save_host_base(date, doc[1:])
         self.assertNotEqual(self.go(days=1).base_used, a.base_saved)
 

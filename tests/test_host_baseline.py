@@ -186,11 +186,11 @@ class StoreBaseTest(unittest.TestCase):
         h = FakeHost()
         try:
             s = h.store
-            self.assertEqual(s.host_base("2026-11-03"), (None, [], ""))
+            self.assertEqual(s.host_base("2026-11-03"), (None, [], "", None))
             s.save_host_base("2026-11-02", [{"id": "a"}])
             s.save_host_base("2026-11-03", [{"id": "b"}])
             s.save_host_base("2026-11-03", [{"id": "c"}])
-            self.assertEqual(s.host_base("2026-11-03"), ("2026-11-02", [{"id": "a"}], s.base_sha256([{"id": "a"}])))
+            self.assertEqual(s.host_base("2026-11-03"), ("2026-11-02", [{"id": "a"}], s.base_sha256([{"id": "a"}]), None))
             self.assertEqual(s.host_base("2026-11-04")[:2], ("2026-11-03", [{"id": "c"}]))
             for i in range(1, 29):
                 s.save_host_base("2026-12-%02d" % i, [])

@@ -69,6 +69,7 @@ class _Group:
     exact_true: bool = False
     false_primary: bool = False
     malicious: bool = False
+    withdrawn: bool = False
     titles: Dict[str, str] = field(default_factory=dict)
     published: Dict[str, str] = field(default_factory=dict)
 
@@ -123,6 +124,10 @@ def build_findings(advisories: Iterable[Advisory], inventory: List[InventoryItem
                     continue
                 if g is None:
                     g = groups.setdefault((cid, it.kind, it.name, it.location), _Group(it))
+                if adv.source == "osv" and adv.malicious and adv.withdrawn is True:
+                    # Its source took it back: nothing rests on it. A record that does not say (None) still counts.
+                    g.withdrawn = True
+                    continue
                 if dec is True:
                     if g.decisions.get(adv.source) is not True:
                         g.decisions[adv.source] = True
@@ -140,7 +145,7 @@ def build_findings(advisories: Iterable[Advisory], inventory: List[InventoryItem
     out: List[Finding] = []
     for (cid, kind, name, loc), g in groups.items():
         true_sources = [s for s in _RANGE_ORDER if g.decisions.get(s) is True]
-        if not true_sources and not g.decisions:
+        if not true_sources and not g.decisions and not g.withdrawn:
             continue  # only "not affected" verdicts
         if not true_sources and g.false_primary:
             continue  # a primary source says not affected; an undecidable match does not override it
@@ -162,6 +167,7 @@ def build_findings(advisories: Iterable[Advisory], inventory: List[InventoryItem
             fixed_version=fixed,
             title=title,
             published=published,
+            withdrawn=g.withdrawn and not g.decisions,
         ))
     out.sort(key=lambda f: (f.canonical_id, f.item.kind, f.item.name, f.item.location))
     return out

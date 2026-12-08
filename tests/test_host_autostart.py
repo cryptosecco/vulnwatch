@@ -84,6 +84,24 @@ class AutostartTest(unittest.TestCase):
             seen.append(e.fingerprint)
         self.assertNotEqual(*seen)
 
+    def test_a_date_or_a_binary_form_is_not_a_control_character(self):
+        """Only plutil's XML can say a date, when Python refuses the file: that alone replaces nothing."""
+        import datetime
+        real, run = Runner(), self.h.mac.__call__
+        date = ("When", datetime.datetime(2019, 5, 4, 3, 2, 1))
+        binary = plistlib.dumps({"Label": "com.odd", "ProgramArguments": ["/bin/sh", "-c", "echo ok"], "When": date[1], "Blob": b"\x00\x01\x02"},
+                                fmt=plistlib.FMT_BINARY)
+        # (A NUL and a date together: not even plutil's XML can be read, and the entry says so.)
+        cases = [(name, (lambda name=name: self.odd(self.ODD[name], date)), name in ("character reference", "control character"))
+                 for name in self.ODD if name not in ("old format", "nul")]
+        cases.append(("binary", lambda: self.h.put("home/Library/LaunchAgents/com.odd.plist", binary), False))
+        for name, write, control in cases:
+            path = write()
+            ctx = self.h.ctx()
+            ctx.run = lambda argv, timeout, env=None: real(argv, timeout, env) if argv[0] == "/usr/bin/plutil" else run(argv, timeout, env)
+            e = [x for x in autostart.check(ctx).entries if x.path == path and x.kind == "launch_agent"][0]
+            self.assertEqual(("control_characters" in e.reasons, "unreadable_plist" in e.reasons), (control, False), name)
+
     def test_a_colour_in_an_echo_is_not_an_alarm(self):
         self.assertEqual(self.launched(["/bin/sh", "-c", "echo \x1b[0m ok"])[0].reasons, ())
 

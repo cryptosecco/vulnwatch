@@ -24,7 +24,8 @@ def at_least(severity: str, floor: str) -> bool:
 
 
 def entry_id(kind: str, key: str) -> str:
-    """Stable across days: it depends only on what the thing is and where it is."""
+    """Stable across days: it depends only on what the thing is and where it is. The comparison with the day before
+    (baseline.diff) lets a thing keep it when its content or the random name of its folder is all that changed."""
     return hashlib.sha256(("host|%s|%s" % (kind, key)).encode("utf-8", "surrogatepass")).hexdigest()[:12]
 
 
@@ -43,10 +44,16 @@ class HostEntry:
     group: str = ""                # the same thing in other places has the same one: shown once
     later: str = ""                # its severity once it is in the baseline and has not changed
     also: Tuple[str, ...] = ()     # the other places, filled in when it is shown
+    # Where it is, without what it is: one that goes as another comes in the same slot is that one, changed.
+    slot: str = ""
+    # Its key with the random names of the folders above it taken out: the same thing, as it was, in a folder renewed
+    # under another such name is that one.
+    twin: str = ""
+    ident: str = ""                # the id it keeps from the day before, when its key no longer gives it
 
     @property
     def id(self) -> str:
-        return entry_id(self.kind, self.key)
+        return self.ident or entry_id(self.kind, self.key)
 
 
 def _short(value: str, n: int) -> str:
@@ -56,9 +63,11 @@ def _short(value: str, n: int) -> str:
 
 
 def _bounded(e: HostEntry) -> HostEntry:
-    if len(e.name) <= _NAME and len(e.key) <= _KEY and len(e.path) <= _PATH and all(len(v) <= _DETAIL for _, v in e.detail):
+    if max(len(e.key), len(e.slot), len(e.twin)) <= _KEY and len(e.name) <= _NAME and len(e.path) <= _PATH \
+            and all(len(v) <= _DETAIL for _, v in e.detail):
         return e
     return dataclasses.replace(e, name=_short(e.name, _NAME), key=_short(e.key, _KEY), path=_short(e.path, _PATH),
+                               slot=_short(e.slot, _KEY), twin=_short(e.twin, _KEY),
                                detail=tuple((k, _short(v, _DETAIL)) for k, v in e.detail))
 
 
@@ -180,3 +189,4 @@ class HostSummary:
     errors: Tuple[str, ...] = ()                 # of the downloads
     quarantined: List[dict] = field(default_factory=list)  # what is in quarantine now
     numbers: Dict[str, dict] = field(default_factory=dict)  # of what is ignored and of what was put back
+    base_skipped: Optional[str] = None           # the newest baseline that could not be read, if one was passed over

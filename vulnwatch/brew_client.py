@@ -2,8 +2,9 @@
 import json
 import os
 import re
+import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .i18n import t
 from .inventory.brew import BREW_ENV
@@ -12,6 +13,7 @@ _UP_RE = re.compile(r"^(\S+)\s+(\S+)\s+->\s+(\S+)")
 _IN_RE = re.compile(r"^(\S+)\s+(\S+)$")
 _SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+_.@-]*$")
 _PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+_UPDATE_WAITS = (5.0, 0.0)  # seconds after each try of `brew update` that failed; the last one is not followed by another
 
 # The tap-trust warning that brew prints (on stderr) when a tap is not trusted. It is
 # recognised by its exact header and by the lines that belong to it: any other line
@@ -98,9 +100,10 @@ def brew_env(auto_update: bool = False) -> Dict[str, str]:
 
 
 class BrewClient:
-    def __init__(self, run, brew: str = "/opt/homebrew/bin/brew"):
+    def __init__(self, run, brew: str = "/opt/homebrew/bin/brew", sleep: Callable[[float], None] = time.sleep):
         self.run = run
         self.brew = brew
+        self.sleep = sleep
         self._cellar: Optional[str] = None
 
     def _call(self, args: List[str], timeout: float = 120, auto_update: bool = False):
@@ -164,6 +167,10 @@ class BrewClient:
             return None
 
     def update(self) -> None:
-        r = self._call(["update"], timeout=600, auto_update=True)
-        if r.returncode != 0:
-            raise ValueError(t("brew update failed", "brew update non riuscito"))
+        """Once more after a pause if it fails: it downloads, and what stops a download often passes."""
+        for wait in _UPDATE_WAITS:
+            if self._call(["update"], timeout=600, auto_update=True).returncode == 0:
+                return
+            if wait:
+                self.sleep(wait)
+        raise ValueError(t("brew update failed", "brew update non riuscito"))

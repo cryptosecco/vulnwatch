@@ -69,7 +69,8 @@ CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 def read_plist(ctx: HostContext, path: str, data: bytes) -> Tuple[Optional[dict], bool]:
     """A property list as launchd reads it: what Python refuses (control characters, an old format) goes through plutil.
-    True: only the XML of plutil could say it, where control characters had to be replaced."""
+    True: only the XML of plutil could say it, and control characters in it had to be replaced. A date or data, which
+    JSON cannot say, send a file there too: that alone replaces nothing."""
     try:
         doc = plistlib.loads(data)
     except Exception:  # noqa: BLE001 - plistlib raises many things on hostile input
@@ -85,7 +86,8 @@ def read_plist(ctx: HostContext, path: str, data: bytes) -> Tuple[Optional[dict]
         except Exception:  # noqa: BLE001
             continue
         if isinstance(doc, dict):
-            return doc, form == "xml1"
+            # U+FFFD: something had been replaced already, on the way here.
+            return doc, form == "xml1" and (CONTROL.search(r.stdout) is not None or "\ufffd" in r.stdout)
     return None, False
 
 
