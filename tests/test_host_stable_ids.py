@@ -299,5 +299,32 @@ class AgentsIdsTest(unittest.TestCase):
         self.assertEqual(len(d.gone), len(d.entries))
 
 
+class StableNameTest(unittest.TestCase):
+    """Exactly what docs/host.md says counts as a random name or a version number."""
+
+    def setUp(self):
+        self.h = FakeHost()
+        self.ctx = self.h.ctx()
+
+    def tearDown(self):
+        self.h.close()
+
+    def stable(self, part):
+        return self.ctx.stable(self.h.home + "/somewhere/" + part + "/settings.json")
+
+    def test_a_version_number(self):
+        for part in ("1.2.3", "v2.0", "2024.11", "10.0.0.1", "1.2.3-evil-payload", "0_1", "1.2.sh", "9.9_final.command"):
+            self.assertIn("/<v>/", self.stable(part), part)
+
+    def test_a_random_name(self):
+        for part in ("customer-portal-2024", "my_project_backup2", "internal-tools-v2", "abcdefghijklmno1", OLD_ID):
+            self.assertIn("/<id>/", self.stable(part), part)
+
+    def test_a_plain_name(self):
+        for part in ("Application Support", "node_modules", "work", "python3.11", "1.sh", "release_2", "abcdefghijklmnop", "profiles"):
+            self.assertNotIn("/<v>/", self.stable(part), part)
+            self.assertNotIn("/<id>/", self.stable(part), part)
+
+
 if __name__ == "__main__":
     unittest.main()
