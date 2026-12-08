@@ -62,7 +62,8 @@ def run_host(ctx: HostContext, report_dir: str, deep: bool, dev: bool = False, n
              list_errors: Sequence[str] = (), check_seconds: float = limits.CHECK, agents_seconds: float = limits.AGENTS, malware_seconds: float = limits.MALWARE,
              total_seconds: float = limits.TOTAL, deep_seconds: float = limits.DEEP) -> Tuple[int, HostSummary]:
     date = local_date(ctx.now)
-    base_date, base, base_used = ctx.store.host_base(date)
+    base_date, base, base_used, base_skipped = ctx.store.host_base(date)
+    first = base_date is None and base_skipped is None  # a baseline that cannot be read is not a first run
     on = ctx.cfg.host.quarantine and not dev
     results: List[CheckResult] = []
     targets: List[Target] = []
@@ -86,10 +87,10 @@ def run_host(ctx: HostContext, report_dir: str, deep: bool, dev: bool = False, n
         doc = baseline.to_base(d.entries, dict(d.kept, **_first_seen(d)), date)
         kept = [e for e in map(baseline.from_dict, d.kept.values()) if e is not None]
         ignores = baseline.still_ignored(d.entries + kept, ctx.store.host_ignores())
-        s = HostSummary(date, base_date is None, results, baseline.shown(d.entries, d.status, base_date is None, ignores), d.status,
+        s = HostSummary(date, first, results, baseline.shown(d.entries, d.status, first, ignores), d.status,
                         baseline.shown(gone, {}, True), ignores, malhash.status(ctx.store), on,
                         actions, state, base_date, baseline.shown(kept, {}, True, ignores), base_used,
-                        ctx.store.base_sha256(doc), tuple(list_errors), held, ctx.store.state_numbers())
+                        ctx.store.base_sha256(doc), tuple(list_errors), held, ctx.store.state_numbers(), base_skipped)
         # The report first: news that nobody could read must still be news tomorrow.
         write_report(s, report_dir)
         ctx.store.save_host_base(date, doc)

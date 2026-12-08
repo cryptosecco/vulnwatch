@@ -189,3 +189,4 @@ class HostSummary:
     errors: Tuple[str, ...] = ()                 # of the downloads
     quarantined: List[dict] = field(default_factory=list)  # what is in quarantine now
     numbers: Dict[str, dict] = field(default_factory=dict)  # of what is ignored and of what was put back
+    base_skipped: Optional[str] = None           # the newest baseline that could not be read, if one was passed over

@@ -261,6 +261,10 @@ def render(s: HostSummary) -> str:
     if s.first_run:
         out += [t("First run: everything is new and becomes the baseline. From tomorrow only the differences are news.",
                   "Primo giro: tutto è nuovo e diventa la base. Da domani fanno notizia solo le differenze."), ""]
+    elif s.base_skipped:
+        out += [t("The baseline of %s could not be read and was passed over.", "La base del %s non si legge ed è stata saltata.") % s.base_skipped]
+        out += [t("Compared with the baseline of %s.", "Confronto con la base del %s.") % s.base_date, ""] if s.base_date else [
+            t("Everything is new and becomes the baseline.", "Tutto è nuovo e diventa la base."), ""]
     elif s.base_date:
         out += [t("Compared with the baseline of %s.", "Confronto con la base del %s.") % s.base_date, ""]
     if s.deep == "running":
@@ -308,7 +312,8 @@ def _entry_json(s: HostSummary, e: HostEntry, status: str) -> dict:
 
 def to_json(s: HostSummary) -> dict:
     return {
-        "date": s.date, "first_run": s.first_run, "base_date": s.base_date, "deep": s.deep, "quarantine_on": s.quarantine_on, "stopped": False,
+        "date": s.date, "first_run": s.first_run, "base_date": s.base_date, "base_skipped": s.base_skipped,
+        "deep": s.deep, "quarantine_on": s.quarantine_on, "stopped": False,
         "summary": counts(s),
         "untrusted_fields": ["entries[].name", "entries[].path", "entries[].also", "entries[].detail", "gone[].name", "gone[].path", "gone[].detail",
                              "not_examined[].path", "actions[].path", "actions[].where", "actions[].package", "actions[].version",

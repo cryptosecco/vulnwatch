@@ -198,7 +198,7 @@ class Store:
             doc = _base_doc(row[1])
             if doc is None and self.find(fid) is None:
                 raise BaseUnreadable(row[0])
-            before, old, _ = self.host_base(row[0])
+            before, old, _, _ = self.host_base(row[0])
             seen = baseline.covered(fid, doc or [], old, before is None, self.host_ignores())
         with self._db:
             self._db.execute("INSERT OR REPLACE INTO ignores (finding_id, reason, created_at) VALUES (?, ?, ?)", (fid, reason, created_at))
@@ -276,16 +276,19 @@ class Store:
         return out
 
     # baseline of the host check, one per day
-    def host_base(self, before: str) -> Tuple[Optional[str], List[dict], str]:
-        """The newest baseline older than `before` (a second run on the same day compares with the same one) and its SHA-256.
+    def host_base(self, before: str) -> Tuple[Optional[str], List[dict], str, Optional[str]]:
+        """The newest baseline older than `before` (a second run on the same day compares with the same one), its SHA-256,
+        and the newest one that could not be read and was passed over.
 
         One that cannot be read is passed over for the one before it: more looks new, nothing looks known. The report
-        gives the date and the SHA-256 of the one used."""
+        gives the date and the SHA-256 of the one used, and says which one it skipped."""
+        skipped = None
         for date, text in self._db.execute("SELECT date, doc FROM host_base WHERE date < ? ORDER BY date DESC", (before,)).fetchall():
             doc = _base_doc(text)
             if doc is not None:
-                return date, doc, hashlib.sha256(text.encode("utf-8")).hexdigest()
-        return None, [], ""
+                return date, doc, hashlib.sha256(text.encode("utf-8")).hexdigest(), skipped
+            skipped = skipped or date
+        return None, [], "", skipped
 
     @staticmethod
     def base_sha256(entries: List[dict]) -> str:

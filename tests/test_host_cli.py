@@ -466,12 +466,13 @@ class DamagedBaseTest(CliCase):
         db.execute("INSERT INTO host_base (date, doc) VALUES ('2026-11-01', ?)", (doc,))
         db.execute("UPDATE host_base SET date = '2026-11-02', doc = '[{' WHERE date = '2026-11-03'")
         db.commit()
-        date, base, sha = self.h.store.host_base("2026-11-03")
+        date, base, sha, skipped = self.h.store.host_base("2026-11-03")
         self.assertEqual((date, len(base) > 0, sha), ("2026-11-01", True, hashlib.sha256(doc.encode()).hexdigest()))
+        self.assertEqual(skipped, "2026-11-02")
         self.assertEqual(self.main("host")[0], 0)
         with open(os.path.join(self.state, "reports", "host-2026-11-03.json")) as f:
             report = json.load(f)
-        self.assertEqual((report["base_date"], report["first_run"]), ("2026-11-01", False))
+        self.assertEqual((report["base_date"], report["base_skipped"], report["first_run"]), ("2026-11-01", "2026-11-02", False))
         self.assertEqual([e["status"] for e in report["entries"] if e["kind"] == "hook"], ["same"])
 
     def test_with_none_that_can_be_read_everything_is_news_again(self):
@@ -479,7 +480,18 @@ class DamagedBaseTest(CliCase):
         db = self.h.store._db
         db.execute("UPDATE host_base SET date = '2026-11-02'")
         db.commit()
-        self.assertEqual(self.h.store.host_base("2026-11-03"), (None, [], ""))
+        self.assertEqual(self.h.store.host_base("2026-11-03"), (None, [], "", "2026-11-02"))
+        self.assertEqual(self.main("host")[0], 0)
+        with open(os.path.join(self.state, "reports", "host-2026-11-03.json")) as f:
+            report = json.load(f)
+        self.assertEqual((report["first_run"], report["base_date"], report["base_skipped"]), (False, None, "2026-11-02"))
+        with open(os.path.join(self.state, "reports", "host-2026-11-03.md")) as f:
+            md = f.read()
+        self.assertNotIn("First run", md)  # a baseline existed, it just could not be read
+        self.assertIn("2026-11-02", md)
+        self.assertIn("could not be read", md)
+        # Nothing is settled: what was known yesterday is not shown with the milder severity of a first run.
+        self.assertEqual([(e["severity"], e["status"]) for e in report["entries"] if e["kind"] == "hook"], [("high", "new")])
 
 
 class SundayTest(CliCase):
