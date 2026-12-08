@@ -198,8 +198,8 @@ class Store:
             doc = _base_doc(row[1])
             if doc is None and self.find(fid) is None:
                 raise BaseUnreadable(row[0])
-            before, old, _, _ = self.host_base(row[0])
-            seen = baseline.covered(fid, doc or [], old, before is None, self.host_ignores())
+            before, old, _, skipped = self.host_base(row[0])
+            seen = baseline.covered(fid, doc or [], old, before is None and skipped is None, self.host_ignores())
         with self._db:
             self._db.execute("INSERT OR REPLACE INTO ignores (finding_id, reason, created_at) VALUES (?, ?, ?)", (fid, reason, created_at))
             self._db.executemany("INSERT OR REPLACE INTO host_ignored (entry_id, ignore_id, doc) VALUES (?, ?, ?)",
