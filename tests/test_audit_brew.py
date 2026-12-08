@@ -18,6 +18,27 @@ FORMULA = InventoryItem("brew_formula", "aom", "3.15.2", None, "homebrew/core", 
 CASK = InventoryItem("brew_cask", "blender", "5.2.2", None, "homebrew/cask", "/opt/homebrew")
 DRY_OK = "==> Would upgrade 1 outdated package\naom 3.15.2 -> 3.15.3 (4.4MB)\n"
 DRY_CASK = "==> Would upgrade 1 outdated package\nblender 5.2.2 -> 5.2.3\n"
+TAP_WARNING = (
+    "Warning: The following taps are not trusted:\n"
+    "  example/tap\n"
+    "  acme/tools\n"
+    "\n"
+    "Homebrew is currently ignoring formulae, casks and commands\n"
+    "from these taps because tap trust is required.\n"
+    "Prefer trusting only the specific formulae, casks or commands you need.\n"
+    "Trust installed formulae from these taps with:\n"
+    "  brew trust --formula example/tap/widget\n"
+    "Trust other specific casks and commands with:\n"
+    "  brew trust --cask <user>/<tap>/<cask>\n"
+    "  brew trust --command <user>/<tap>/<command>\n"
+    "Whole-tap trust is broader and includes all current and future formulae,\n"
+    "casks and commands from the listed taps. Trust whole taps with:\n"
+    "  brew trust example/tap acme/tools\n"
+    "Untap them with:\n"
+    "  brew untap example/tap acme/tools\n"
+    "For more information, see:\n"
+    "  https://docs.brew.sh/Tap-Trust\n"
+)
 
 
 def cp(out="", code=0, err=""):
@@ -109,6 +130,43 @@ class DryRunTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_dry_run("==> Would frobnicate 2 things\n")
 
+    def test_tap_warning_before_plan(self):
+        dr = parse_dry_run(TAP_WARNING + DRY_OK)
+        self.assertEqual(dr.untrusted_taps, ["example/tap", "acme/tools"])
+        self.assertEqual(dr.upgrades, [("aom", "3.15.2", "3.15.3")])
+
+    def test_tap_warning_minimal_block(self):
+        dr = parse_dry_run("Warning: The following taps are not trusted:\n  example/tap\n\n"
+                           "https://docs.brew.sh/Tap-Trust\n" + DRY_OK)
+        self.assertEqual(dr.untrusted_taps, ["example/tap"])
+        self.assertEqual(dr.upgrades, [("aom", "3.15.2", "3.15.3")])
+
+    def test_tap_warning_between_and_after_plan(self):
+        dr = parse_dry_run("==> Would upgrade 1 outdated package\naom 1 -> 2\n" + TAP_WARNING
+                           + "==> Would install 1 dependency:\nicu4c@79 79.1\n")
+        self.assertEqual([u[0] for u in dr.upgrades], ["aom"])
+        self.assertEqual(dr.installs, ["icu4c@79"])
+        self.assertEqual(dr.untrusted_taps, ["example/tap", "acme/tools"])
+
+    def test_tap_warning_after_plan(self):
+        dr = parse_dry_run(DRY_OK + TAP_WARNING)
+        self.assertEqual([u[0] for u in dr.upgrades], ["aom"])
+        self.assertEqual(dr.untrusted_taps, ["example/tap", "acme/tools"])
+
+    def test_unknown_line_next_to_tap_warning_raises(self):
+        with self.assertRaises(ValueError):
+            parse_dry_run("Warning: The following taps are not trusted:\n  example/tap\n"
+                          "  this is not part of the warning\n")
+
+    def test_unknown_line_after_tap_warning_in_plan_raises(self):
+        with self.assertRaises(ValueError):
+            parse_dry_run("==> Would upgrade 1 outdated package\naom 1 -> 2\n" + TAP_WARNING + "garbage\n")
+
+    def test_plan_without_warning_unchanged(self):
+        dr = parse_dry_run(DRY_OK)
+        self.assertEqual(dr.untrusted_taps, [])
+        self.assertEqual(dr.upgrades, [("aom", "3.15.2", "3.15.3")])
+
 
 class FormulaTest(unittest.TestCase):
     def test_green(self):
@@ -139,6 +197,23 @@ class FormulaTest(unittest.TestCase):
         with open(fixture_path("brew/dryrun_aom.txt")) as f:
             r = Env(dry=f.read()).formula()
         self.assertEqual(status(r, "dry_run_only_target"), "fail")
+
+    def test_tap_warning_reported_without_blocking(self):
+        r = Env(dry=TAP_WARNING + DRY_OK).formula()
+        c = next(c for c in r.checks if c.name == "dry_run_only_target")
+        self.assertEqual(c.status, "pass")
+        self.assertIn("example/tap", c.detail)
+        self.assertNotIn("\n", c.detail)
+
+    def test_tap_warning_and_extra_package_blocks(self):
+        dry = TAP_WARNING + "==> Would upgrade 2 outdated packages\naom 1 -> 2\ndependent 1 -> 2\n"
+        self.assertEqual(status(Env(dry=dry).formula(), "dry_run_only_target"), "fail")
+
+    def test_target_from_untrusted_tap_blocks(self):
+        r = Env(info_formula=formula_info(tap="example/tap"), dry=TAP_WARNING + DRY_OK).formula()
+        c = next(c for c in r.checks if c.name == "dry_run_only_target")
+        self.assertEqual(c.status, "fail")
+        self.assertIn("untrusted tap", c.detail)
 
     def test_post_install_new(self):
         e = Env(info_formula=formula_info(post_install_defined=True))
@@ -212,6 +287,12 @@ class CaskTest(unittest.TestCase):
         ci = Env.cask_info()
         ci["casks"][0]["artifacts"].append({"postflight": None})
         self.assertEqual(status(Env(info_cask=ci).cask(), "no_installer_scripts"), "fail")
+
+    def test_tap_warning_reported_without_blocking(self):
+        r = Env(dry_cask=TAP_WARNING + DRY_CASK).cask()
+        c = next(c for c in r.checks if c.name == "dry_run_only_target")
+        self.assertEqual(c.status, "pass")
+        self.assertIn("example/tap", c.detail)
 
 
 class LastChangeTest(unittest.TestCase):

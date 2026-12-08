@@ -76,6 +76,9 @@ The report also lists what has no patch yet, approximate matches to verify, mali
   - its install scripts and new dependencies;
   - its provenance;
   - a 48-hour cooldown.
+  - the dry run touches only the target. When brew warns that some taps are not
+    trusted, the warning is reported with the audit and does not block; it blocks
+    only if the target itself comes from one of those taps.
 
   Anything unknown counts as a failure.
 - **Hardened install.** The code is installed root-owned and read-only from the exact git commit you reviewed. Every run checks it against a manifest of hashes.

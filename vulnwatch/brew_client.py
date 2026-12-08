@@ -13,18 +13,57 @@ _IN_RE = re.compile(r"^(\S+)\s+(\S+)$")
 _SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+_.@-]*$")
 _PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# The tap-trust warning that brew prints (on stderr) when a tap is not trusted. It is
+# recognised by its exact header and by the lines that belong to it: any other line
+# stays unknown and fails the audit.
+_TAP_WARNING = "Warning: The following taps are not trusted:"
+_TAP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+_.-]*/[A-Za-z0-9][A-Za-z0-9+_.-]*$")
+_TAP_WARNING_TEXT = frozenset({
+    "Homebrew is currently ignoring formulae, casks and commands",
+    "from these taps because tap trust is required.",
+    "Prefer trusting only the specific formulae, casks or commands you need.",
+    "Trust installed formulae from these taps with:",
+    "Trust other specific casks and commands with:",
+    "Whole-tap trust is broader and includes all current and future formulae,",
+    "casks and commands from the listed taps. Trust whole taps with:",
+    "Untap them with:",
+    "For more information, see:",
+})
+_TAP_WARNING_URL = "https://docs.brew.sh/Tap-Trust"
+_TAP_WARNING_COMMANDS = ("brew trust ", "brew untap ")
+
 
 @dataclass
 class DryRun:
     installs: List[str] = field(default_factory=list)
     upgrades: List[Tuple[str, str, str]] = field(default_factory=list)
+    untrusted_taps: List[str] = field(default_factory=list)
 
 
 def parse_dry_run(text: str) -> DryRun:
     dr = DryRun()
     section = None
+    warning = False
     for line in text.splitlines():
         s = line.strip()
+        if warning:
+            if (not s or s in _TAP_WARNING_TEXT or s == _TAP_WARNING_URL
+                    or s.startswith(_TAP_WARNING_COMMANDS)):
+                continue
+            if _TAP_RE.match(s):
+                if s not in dr.untrusted_taps:
+                    dr.untrusted_taps.append(s)
+                continue
+            # The block ends only where a plan line can start again; anything else
+            # next to the warning is unknown and must block.
+            if s.startswith("==> ") or (section == "up" and (_UP_RE.match(s) or _IN_RE.match(s))) \
+                    or (section == "in" and _IN_RE.match(s)):
+                warning = False
+            else:
+                raise ValueError(t("unrecognized dry-run line", "riga del dry-run non riconosciuta"))
+        if s == _TAP_WARNING:
+            warning = True
+            continue
         if s.startswith("==> "):
             head = s[4:]
             if head.startswith("Would upgrade"):
