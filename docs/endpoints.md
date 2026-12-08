@@ -104,7 +104,7 @@ Perché queste due e non altre: [host.it.md](host.it.md).
   - `post_install_defined`, `caveats`, `deprecated`, `disabled`;
   - `ruby_source_path` (es. `Formula/a/aom.rb`), `ruby_source_checksum.sha256`, `tap_git_head`.
 - **`brew info --json=v2 --cask <token>`:** `casks[0]` contiene `token`, `tap`, `version`, `installed`, `artifacts`, `ruby_source_path`, `deprecated`, `disabled`.
-- **`brew upgrade --dry-run`:** prima stampa un avviso sui tap non fidati, poi sezioni di più tipi:
+- **`brew upgrade --dry-run`:** può stampare prima (o dopo il piano, perché l'avviso va su stderr) un avviso sui tap non fidati, con l'elenco dei tap e le righe di consiglio di brew. Il parser riconosce solo quel blocco esatto, ne riporta i tap nel dettaglio del controllo e ignora le altre righe come prima; una riga sconosciuta accanto all'avviso blocca l'audit, e così fa un tap non fidato che è quello del bersaglio. Poi il piano ha sezioni di più tipi:
   - `==> Would upgrade N requested outdated package(s)`
   - `==> Would upgrade N dependent(s)`
   - `==> Would upgrade N outdated packages`
