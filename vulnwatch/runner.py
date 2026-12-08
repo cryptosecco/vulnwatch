@@ -1,6 +1,6 @@
 """Daily orchestration. Order matters: self-check, then ALL source syncs, only then the inventory (I1)."""
 import dataclasses
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, List, Optional, Set, Tuple
 
@@ -42,6 +42,8 @@ class RunContext:
     notify: Callable[[str], None]
     report_dir: str
     actions_log: str
+    # Filled by `inventory`: the lockfiles that `lockfile_exclude` left out. The report counts them.
+    lockfiles_skipped: List[str] = field(default_factory=list)
 
 
 def malicious_index(store: Store) -> Set[Tuple[str, str]]:
@@ -212,7 +214,8 @@ def run_daily(ctx: RunContext) -> Tuple[int, RunSummary]:
 
     ctx.store.save_findings(run_id, findings, audits)
     ctx.store.finish_run(run_id, "ok" if all(sources_ok.values()) else "partial", {"findings": len(findings)})
-    s = RunSummary(date, findings, audits, applied, shadow, errors, sources_ok, auto_enabled, ignores)
+    s = RunSummary(date, findings, audits, applied, shadow, errors, sources_ok, auto_enabled, ignores,
+                   lockfiles_skipped=list(ctx.lockfiles_skipped))
     write_report(s, ctx.report_dir, now)
     ctx.notify(notification_text(s))
     return 0, s

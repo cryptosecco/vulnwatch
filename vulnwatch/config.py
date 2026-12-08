@@ -61,6 +61,7 @@ class Config:
     aliases_file: str
     language: str = "en"
     host: HostConfig = HostConfig()
+    lockfile_exclude: Tuple[str, ...] = ()
 
 
 _STR_LISTS = ("allowed_hosts", "osv_ecosystems", "hold", "app_dirs", "lockfile_roots", "protected_dirs", "venv_roots")
@@ -72,7 +73,7 @@ _NULLABLE_PATHS = ("path_node", "brew")
 LANGUAGES = ("en", "it")
 _KEYS = set(_STR_LISTS) | set(_INTS) | set(_STRS) | set(_NULLABLE_PATHS) | {
     "auto_apply", "min_request_interval", "host_intervals", "npm_global", "runtimes"}
-_OPTIONAL = {"language", "host"}
+_OPTIONAL = {"language", "host", "lockfile_exclude"}
 
 
 def _expand(p: str) -> str:
@@ -147,6 +148,10 @@ def load_config(path: str) -> Config:
     vals["language"] = lang
     if "host" in raw:
         vals["host"] = _host(raw["host"])
+    if "lockfile_exclude" in raw:
+        vals["lockfile_exclude"] = tuple(_expand(p) for p in _str_list("lockfile_exclude", raw["lockfile_exclude"]))
+        if not all(os.path.isabs(p) for p in vals["lockfile_exclude"]):
+            raise ConfigError("lockfile_exclude: expected absolute paths (or paths that start with ~)")
     if not isinstance(raw["auto_apply"], bool):
         raise ConfigError("auto_apply: expected true or false")
     vals["auto_apply"] = raw["auto_apply"]

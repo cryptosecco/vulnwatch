@@ -44,7 +44,7 @@ I numeri non proteggono da chi riscrive il report stesso prima che tu lo legga: 
 
 ### Dove sono i tuoi agenti
 
-vulnwatch conosce `~/.claude`, `~/.claude.json`, `~/.grok`, `~/.gemini`, `~/.cursor`, `~/.agents`, `~/.config/claude`, `~/.config/opencode` e `~/.windsurf`, e le cartelle corrispondenti (`.claude`, `.grok`, `.gemini`, `.cursor`, `.agents`, `.opencode`) dentro i progetti di `lockfile_roots`. **Nient'altro viene indovinato.** Se il tuo agente tiene i file altrove, scrivi il posto in `host.agent_paths`; i caratteri jolly sono ammessi.
+vulnwatch conosce `~/.claude`, `~/.claude.json`, `~/.grok`, `~/.gemini`, `~/.cursor`, `~/.agents`, `~/.config/claude`, `~/.config/opencode` e `~/.windsurf`, e le cartelle corrispondenti (`.claude`, `.grok`, `.gemini`, `.cursor`, `.agents`, `.opencode`) dentro i progetti di `lockfile_roots`. **Nient'altro viene indovinato.** Se il tuo agente tiene i file altrove, scrivi il posto in `host.agent_paths`; i caratteri jolly sono ammessi. `lockfile_exclude` toglie i lockfile di una cartella solo dal controllo delle vulnerabilità: i progetti di una cartella esclusa qui si guardano lo stesso. Un'esclusione vale per i lockfile che stanno direttamente in quella cartella, non per le sue sottocartelle, e il report del giorno dice in una riga quante cartelle sono state escluse ([configurazione](configuration.md#leaving-a-folder-out-of-the-lockfile-search), in inglese).
 
 | Un percorso che è… | Cosa viene esaminato |
 |---|---|
